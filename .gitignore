@@ -60,6 +60,7 @@ test/segmenter_dumps/
 result.json
 *.log
 *.tmp
+.worktrees/
 
 # OS files
 .DS_Store
