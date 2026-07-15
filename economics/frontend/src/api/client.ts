@@ -94,13 +94,21 @@ function positiveIntegerArray(value: unknown): number[] | undefined {
   return [...value]
 }
 
-function pageArrayFromLocations(...values: unknown[]): number[] | undefined {
-  const provided = values.filter((value) => value !== undefined)
-  if (provided.length === 0) return undefined
-  const parsed = provided.map(positiveIntegerArray)
-  return parsed.every((value): value is number[] => value !== undefined)
-    ? parsed[0]
-    : undefined
+function provenancePagesWithOptionalAlias(
+  provenanceValue: unknown,
+  aliasValue: unknown,
+): number[] | undefined {
+  const provenancePages = positiveIntegerArray(provenanceValue)
+  if (!provenancePages) return undefined
+  if (aliasValue === undefined) return provenancePages
+
+  const aliasPages = positiveIntegerArray(aliasValue)
+  if (
+    !aliasPages ||
+    aliasPages.length !== provenancePages.length ||
+    aliasPages.some((page, index) => page !== provenancePages[index])
+  ) return undefined
+  return provenancePages
 }
 
 function endpoint(path: string): string {
@@ -247,13 +255,13 @@ function normaliseResolvedSource(
   const questionText = nonEmptyString(payload.questionText)
   const maxMark = positiveInteger(payload.maxMark)
   const markSchemeText = nonEmptyString(payload.markSchemeText)
-  const qpPages = pageArrayFromLocations(
-    payload.qpPages,
+  const qpPages = provenancePagesWithOptionalAlias(
     provenance?.questionPaperPages,
+    payload.qpPages,
   )
-  const msPages = pageArrayFromLocations(
-    payload.msPages,
+  const msPages = provenancePagesWithOptionalAlias(
     provenance?.markSchemePages,
+    payload.msPages,
   )
   const qpSha256 = sha256Digest(provenance?.qpSha256)
   const msSha256 = sha256Digest(provenance?.msSha256)

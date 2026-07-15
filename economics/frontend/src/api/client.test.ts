@@ -541,6 +541,48 @@ describe('Economics API client', () => {
     )
   })
 
+  it('rejects conflicting top-level and provenance QP pages', async () => {
+    const payload = validResolverPayload()
+    payload.qpPages = [5]
+    fetchMock.mockResolvedValue(jsonResponse(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(resolvePaperQuestion('9708/22/M/J/24', '2(b)')).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it('rejects conflicting top-level and provenance MS page order', async () => {
+    const payload = validResolverPayload()
+    payload.msPages = [11, 10]
+    fetchMock.mockResolvedValue(jsonResponse(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(resolvePaperQuestion('9708/22/M/J/24', '2(b)')).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it.each([
+    ['QP', 'qpPages', 'questionPaperPages', [4]],
+    ['MS', 'msPages', 'markSchemePages', [10, 11]],
+  ])('requires provenance %s pages even when a top-level alias exists', async (
+    _name,
+    alias,
+    provenanceField,
+    pages,
+  ) => {
+    const payload = validResolverPayload()
+    payload[alias] = pages
+    delete (payload.provenance as Record<string, unknown>)[provenanceField]
+    fetchMock.mockResolvedValue(jsonResponse(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(resolvePaperQuestion('9708/22/M/J/24', '2(b)')).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
   it.each([
     {
       name: 'top-level paper code',
