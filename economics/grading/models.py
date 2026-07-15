@@ -13,6 +13,7 @@ MAX_AO_GROUNDING_ITEMS = 10
 MAX_FEEDBACK_ITEMS = 10
 MAX_REVIEW_ISSUES = 20
 MAX_CONSISTENCY_ISSUES = 128
+MIN_STUDENT_QUOTE_CHARS = 8
 MAX_STUDENT_QUOTE_CHARS = 500
 MAX_RUBRIC_REFERENCE_CHARS = 500
 MAX_EVIDENCE_ITEM_CHARS = 1_000
@@ -25,7 +26,10 @@ _EvidenceText = Annotated[
 ]
 _StudentQuote = Annotated[
     str,
-    Field(min_length=1, max_length=MAX_STUDENT_QUOTE_CHARS),
+    Field(
+        min_length=MIN_STUDENT_QUOTE_CHARS,
+        max_length=MAX_STUDENT_QUOTE_CHARS,
+    ),
 ]
 _RubricReference = Annotated[
     str,
@@ -64,6 +68,14 @@ def _require_non_empty_strings(values: tuple[str, ...]) -> tuple[str, ...]:
     return values
 
 
+def _require_meaningful_student_quotes(values: tuple[str, ...]) -> tuple[str, ...]:
+    if any(sum(character.isalnum() for character in value) < 3 for value in values):
+        raise ValueError(
+            "student quotes must contain at least three alphanumeric characters"
+        )
+    return values
+
+
 class EvidenceOutput(StrictStructuredModel):
     """Pass-one observations only; deliberately contains no grading fields."""
 
@@ -97,6 +109,11 @@ class EvidenceOutput(StrictStructuredModel):
     def validate_entries(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return _require_non_empty_strings(value)
 
+    @field_validator("student_quotes")
+    @classmethod
+    def validate_student_quotes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _require_meaningful_student_quotes(value)
+
 
 class AOJudgement(StrictStructuredModel):
     """One best-fit assessment-objective judgement with two-way grounding."""
@@ -129,6 +146,11 @@ class AOJudgement(StrictStructuredModel):
     @classmethod
     def validate_grounding(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         return _require_non_empty_strings(value)
+
+    @field_validator("student_evidence_quotes")
+    @classmethod
+    def validate_student_quotes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _require_meaningful_student_quotes(value)
 
 
 class OverallJudgement(StrictStructuredModel):

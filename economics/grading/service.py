@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 import hashlib
 from itertools import product
 import json
 import re
 from typing import TypeVar
+import unicodedata
 
 from pydantic import ValidationError
 
@@ -35,6 +36,9 @@ from .prompts import (
 MIN_ESSAY_CHARS = 20
 MAX_ESSAY_CHARS = 50_000
 MIN_SOURCE_CONFIDENCE_WITHOUT_CONFIRMATION = 0.8
+MIN_COMPLETE_ESSAY_AUDIT_CHARS = 100
+MIN_RUBRIC_EXCERPT_CHARS = 8
+MIN_RUBRIC_EXCERPT_ALNUM = 3
 
 _AO_COMPONENTS = {
     "AO1": frozenset(("AO1",)),
@@ -43,6 +47,41 @@ _AO_COMPONENTS = {
     "AO1+AO2": frozenset(("AO1", "AO2")),
 }
 _SAFE_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", re.ASCII)
+_LEVEL_LABEL = re.compile(r"(?:(?:level|l)\s*)?(\d+)", re.IGNORECASE)
+_POINT_BASED_LEVEL_LABELS = frozenset(
+    (
+        "n/a",
+        "na",
+        "not applicable",
+        "point-based",
+        "point based",
+        "points-based",
+        "points based",
+    )
+)
+_LEVEL_MARK_RANGES = {
+    8: {
+        0: range(0, 1),
+        1: range(1, 3),
+        2: range(3, 6),
+        3: range(6, 9),
+    },
+    4: {
+        0: range(0, 1),
+        1: range(1, 3),
+        2: range(3, 5),
+    },
+}
+_RUBRIC_REFERENCE_FIELDS = {
+    "genericMarkSchemeText": "generic_mark_scheme_text",
+    "markSchemeText": "mark_scheme_text",
+    "indicativeContent": "indicative_content",
+    "guidance": "guidance",
+}
+_RUBRIC_REFERENCE = re.compile(
+    r"(genericMarkSchemeText|markSchemeText|indicativeContent|guidance):\s*(.+)",
+    re.DOTALL,
+)
 
 
 class GradingInputError(ValueError):
@@ -86,21 +125,154 @@ def _normalise_reference(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip().casefold()
 
 
-def _reference_excerpt(reference: str) -> str:
-    prefixes = (
-        "generic mark scheme:",
-        "generic_mark_scheme_text:",
-        "mark scheme:",
-        "mark_scheme_text:",
-        "indicative content:",
-        "indicative_content:",
-        "guidance:",
-    )
-    normalised = _normalise_reference(reference)
-    for prefix in prefixes:
-        if normalised.startswith(prefix):
-            return normalised[len(prefix) :].strip()
-    return normalised
+def _reference_target(reference: str) -> tuple[str, str] | None:
+    match = _RUBRIC_REFERENCE.fullmatch(reference.strip())
+    if match is None:
+        return None
+    field_name, raw_excerpt = match.groups()
+    excerpt = _normalise_reference(raw_excerpt)
+    if (
+        len(excerpt) < MIN_RUBRIC_EXCERPT_CHARS
+        or sum(character.isalnum() for character in excerpt)
+        < MIN_RUBRIC_EXCERPT_ALNUM
+    ):
+        return None
+    return field_name, excerpt
+
+
+def _normalise_private_text(value: str) -> str:
+    normalised = unicodedata.normalize("NFKC", value).casefold()
+    return re.sub(r"\s+", "", normalised)
+
+
+def _iter_output_strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _iter_output_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_output_strings(item)
+
+
+def _reject_complete_essay_in_output(
+    stage: str,
+    essay_text: str,
+    output: StrictStructuredModel,
+) -> None:
+    essay = _normalise_private_text(essay_text)
+    for value in _iter_output_strings(output.model_dump(mode="python")):
+        if essay in _normalise_private_text(value):
+            raise GradingModelOutputError(
+                f"{stage} model output exposes the complete essay in an output field"
+            )
+
+
+def _quotes_reconstruct_complete_essay(
+    essay_text: str,
+    quotes: tuple[str, ...],
+) -> bool:
+    essay = _normalise_private_text(essay_text)
+    if len(essay) < MIN_COMPLETE_ESSAY_AUDIT_CHARS:
+        return False
+
+    coverage = bytearray(len(essay))
+    for quote in quotes:
+        normalised_quote = _normalise_private_text(quote)
+        if not normalised_quote:
+            continue
+        search_start = 0
+        merged_start: int | None = None
+        merged_end = 0
+        while True:
+            index = essay.find(normalised_quote, search_start)
+            if index < 0:
+                break
+            end = index + len(normalised_quote)
+            if merged_start is None:
+                merged_start, merged_end = index, end
+            elif index <= merged_end:
+                merged_end = max(merged_end, end)
+            else:
+                coverage[merged_start:merged_end] = b"\x01" * (
+                    merged_end - merged_start
+                )
+                merged_start, merged_end = index, end
+            search_start = index + 1
+        if merged_start is not None:
+            coverage[merged_start:merged_end] = b"\x01" * (
+                merged_end - merged_start
+            )
+    return all(coverage)
+
+
+def _reject_complete_essay_reconstruction(
+    stage: str,
+    essay_text: str,
+    quotes: tuple[str, ...],
+) -> None:
+    if _quotes_reconstruct_complete_essay(essay_text, quotes):
+        raise GradingModelOutputError(
+            f"{stage} model output exposes the complete essay through student quotes"
+        )
+
+
+def _parse_level_label(value: str) -> tuple[str, int | None]:
+    normalised = _normalise_reference(value)
+    if normalised in _POINT_BASED_LEVEL_LABELS:
+        return "point-based", None
+    match = _LEVEL_LABEL.fullmatch(normalised)
+    if match is not None:
+        return "level", int(match.group(1))
+    return "invalid", None
+
+
+def _level_consistency_issues(
+    rubric: RubricOutput,
+    source_allocation: dict[str, int] | None,
+) -> list[str]:
+    issues: list[str] = []
+    if source_allocation is None:
+        return issues
+
+    point_based = set(source_allocation) == {"AO1", "AO2", "AO3"}
+    parsed_component_levels: list[int] = []
+    for judgement in rubric.ao_judgements:
+        level_kind, level_number = _parse_level_label(judgement.level)
+        if point_based:
+            if level_kind != "point-based":
+                issues.append(
+                    f"{judgement.ao} level label is invalid for a point-based rubric."
+                )
+            continue
+
+        if level_kind != "level" or level_number is None:
+            issues.append(f"{judgement.ao} level label is not a recognised level.")
+            continue
+        parsed_component_levels.append(level_number)
+        mark_ranges = _LEVEL_MARK_RANGES.get(judgement.max_mark)
+        if mark_ranges is None or level_number not in mark_ranges:
+            issues.append(
+                f"{judgement.ao} level cannot be verified against its component maximum."
+            )
+        elif judgement.mark not in mark_ranges[level_number]:
+            issues.append(
+                f"{judgement.ao} level is inconsistent with its awarded mark."
+            )
+
+    overall_kind, overall_number = _parse_level_label(rubric.overall.level)
+    if point_based:
+        if overall_kind != "point-based":
+            issues.append("Overall level label is invalid for a point-based rubric.")
+    elif overall_kind != "level" or overall_number is None:
+        issues.append("Overall level label is not a recognised level.")
+    elif (
+        len(parsed_component_levels) == len(rubric.ao_judgements)
+        and overall_number != max(parsed_component_levels)
+    ):
+        issues.append("Overall level is inconsistent with the component levels.")
+    return issues
 
 
 def _deduplicate(values: list[str]) -> tuple[str, ...]:
@@ -201,6 +373,12 @@ class GradingService:
                 EvidenceOutput,
             ),
         )
+        _reject_complete_essay_in_output("evidence", essay_text, evidence)
+        _reject_complete_essay_reconstruction(
+            "evidence",
+            essay_text,
+            evidence.student_quotes,
+        )
         rubric = _validate_model_output(
             "rubric",
             RubricOutput,
@@ -209,6 +387,17 @@ class GradingService:
                 build_rubric_prompt(pack, essay_text, strategy_version, evidence),
                 RubricOutput,
             ),
+        )
+        _reject_complete_essay_in_output("rubric", essay_text, rubric)
+        rubric_quotes = tuple(
+            quote
+            for judgement in rubric.ao_judgements
+            for quote in judgement.student_evidence_quotes
+        )
+        _reject_complete_essay_reconstruction(
+            "rubric",
+            essay_text,
+            evidence.student_quotes + rubric_quotes,
         )
         review = _validate_model_output(
             "review",
@@ -225,6 +414,7 @@ class GradingService:
                 ReviewOutput,
             ),
         )
+        _reject_complete_essay_in_output("review", essay_text, review)
 
         issues = self._consistency_issues(pack, essay_text, evidence, rubric, review)
         if source_requires_review:
@@ -354,7 +544,12 @@ class GradingService:
             )
 
         source_allocation = _source_ao_allocation(source_pack)
-        if source_allocation is not None:
+        if source_allocation is None:
+            issues.append(
+                "The source AO allocation cannot be determined unambiguously; "
+                "the scoring recommendation requires review."
+            )
+        else:
             recommended_allocation = {
                 judgement.ao: judgement.max_mark
                 for judgement in rubric.ao_judgements
@@ -367,6 +562,8 @@ class GradingService:
                     "The scoring judgements do not preserve the explicit source AO "
                     "allocation and component maxima."
                 )
+
+        issues.extend(_level_consistency_issues(rubric, source_allocation))
 
         for judgement in rubric.ao_judgements:
             if judgement.mark > judgement.max_mark:
@@ -398,20 +595,23 @@ class GradingService:
         if rubric.overall.awarded > source_pack.max_mark:
             issues.append("The recommended mark exceeds the resolved source maximum.")
 
-        source_rubric = _normalise_reference(
-            " ".join(
-                (
-                    source_pack.generic_mark_scheme_text,
-                    source_pack.mark_scheme_text,
-                    source_pack.indicative_content,
-                    source_pack.guidance,
-                )
+        source_fields = {
+            field_name: _normalise_reference(
+                getattr(source_pack, attribute_name)
             )
-        )
+            for field_name, attribute_name in _RUBRIC_REFERENCE_FIELDS.items()
+        }
         for judgement in rubric.ao_judgements:
             for reference in judgement.rubric_references:
-                excerpt = _reference_excerpt(reference)
-                if not excerpt or excerpt not in source_rubric:
+                target = _reference_target(reference)
+                if target is None:
+                    issues.append(
+                        f"{judgement.ao} rubric reference is not grounded in the "
+                        "resolved mark scheme."
+                    )
+                    continue
+                field_name, excerpt = target
+                if excerpt not in source_fields[field_name]:
                     issues.append(
                         f"{judgement.ao} rubric reference is not grounded in the "
                         "resolved mark scheme."
