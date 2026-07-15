@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import tempfile
 import threading
 import time
@@ -205,6 +206,56 @@ def _candidate_path(candidate: PaperCandidate, root: Path) -> Path:
     )
 
 
+def _candidate_directories(
+    candidate: PaperCandidate,
+    root: Path,
+) -> tuple[Path, Path, Path]:
+    destination_root = Path(root)
+    subject_directory = destination_root / SUBJECT_CODE
+    year_directory = subject_directory / str(candidate.year)
+    return destination_root, subject_directory, year_directory
+
+
+def _is_real_directory(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _ensure_real_directory(path: Path) -> bool:
+    """Create a missing directory without ever accepting a symlink as one."""
+
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        parent = path.parent
+        if parent == path or not _ensure_real_directory(parent):
+            return False
+        try:
+            path.mkdir()
+        except FileExistsError:
+            pass
+        except OSError:
+            return False
+        return _is_real_directory(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(mode)
+
+
+def _prepare_candidate_directory(candidate: PaperCandidate, root: Path) -> bool:
+    directories = _candidate_directories(candidate, root)
+    return all(_ensure_real_directory(directory) for directory in directories)
+
+
+def _candidate_directory_is_safe(candidate: PaperCandidate, root: Path) -> bool:
+    return all(
+        _is_real_directory(directory)
+        for directory in _candidate_directories(candidate, root)
+    )
+
+
 def _validated_timing(
     name: str,
     value: float,
@@ -256,7 +307,6 @@ def _validated_candidates(
 
 
 def _atomic_write(path: Path, body: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -323,33 +373,52 @@ def download_corpus(
 
     destination_root = Path(root)
     gate = _RequestGate(request_delay)
+    directory_lock = threading.Lock()
 
     def _download_one(candidate: PaperCandidate) -> DownloadResult:
         destination = _candidate_path(candidate, destination_root)
-        if destination.is_symlink():
-            try:
-                destination.unlink()
-            except OSError as exc:
+        with directory_lock:
+            if not _prepare_candidate_directory(candidate, destination_root):
                 return DownloadResult(
                     candidate,
                     "failed",
-                    error=f"cannot remove invalid destination: {type(exc).__name__}",
+                    error="unsafe destination directory",
                 )
-        existing = _existing_pdf(destination, max_response_bytes)
-        if existing is not None:
-            return DownloadResult(candidate, "skipped", destination, _hash_bytes(existing))
-        if destination.is_symlink() or destination.exists():
-            try:
-                destination.unlink()
-            except OSError as exc:
+            if destination.is_symlink():
+                try:
+                    destination.unlink()
+                except OSError as exc:
+                    return DownloadResult(
+                        candidate,
+                        "failed",
+                        error=f"cannot remove invalid destination: {type(exc).__name__}",
+                    )
+            existing = _existing_pdf(destination, max_response_bytes)
+            if existing is not None:
                 return DownloadResult(
-                    candidate,
-                    "failed",
-                    error=f"cannot remove invalid destination: {type(exc).__name__}",
+                    candidate, "skipped", destination, _hash_bytes(existing)
                 )
+            if destination.is_symlink() or destination.exists():
+                try:
+                    destination.unlink()
+                except OSError as exc:
+                    return DownloadResult(
+                        candidate,
+                        "failed",
+                        error=f"cannot remove invalid destination: {type(exc).__name__}",
+                    )
 
         for attempt in range(retries + 1):
             try:
+                with directory_lock:
+                    if not _candidate_directory_is_safe(
+                        candidate, destination_root
+                    ):
+                        return DownloadResult(
+                            candidate,
+                            "failed",
+                            error="unsafe destination directory",
+                        )
                 gate.wait()
                 candidate_url = _candidate_url(candidate)
                 request = Request(candidate_url, headers={"User-Agent": _USER_AGENT})
@@ -358,7 +427,16 @@ def download_corpus(
                     if status != 200:
                         raise HTTPError(candidate_url, status, "unexpected status", {}, None)
                     body = _read_valid_pdf(response, max_response_bytes)
-                _atomic_write(destination, body)
+                with directory_lock:
+                    if not _candidate_directory_is_safe(
+                        candidate, destination_root
+                    ):
+                        return DownloadResult(
+                            candidate,
+                            "failed",
+                            error="unsafe destination directory",
+                        )
+                    _atomic_write(destination, body)
                 return DownloadResult(candidate, "downloaded", destination, _hash_bytes(body))
             except HTTPError as exc:
                 if exc.code == 404:

@@ -626,3 +626,58 @@ def test_download_never_accepts_a_symlink_as_an_existing_pdf(tmp_path, monkeypat
     assert summary.not_found == 1
     assert not destination.exists()
     assert outside_pdf.read_bytes() == PDF_BYTES
+
+
+@pytest.mark.parametrize("link_level", ("root", "subject", "year"))
+def test_download_rejects_symlinked_destination_directories_before_network(
+    tmp_path, monkeypatch, link_level
+):
+    candidate = generate_candidates(
+        year_start=24,
+        year_end=24,
+        sessions=("s",),
+        papers=(2,),
+        variants=(2,),
+        types=("qp",),
+    )[0]
+    corpus_root = tmp_path / "corpus"
+    outside_dir = tmp_path / "outside"
+
+    if link_level == "root":
+        real_root = outside_dir / "real-root"
+        real_root.mkdir(parents=True)
+        _symlink_or_skip(corpus_root, real_root, target_is_directory=True)
+        escaped_destination = real_root / "9708" / "2024" / candidate.filename
+    elif link_level == "subject":
+        real_subject = outside_dir / "9708"
+        real_subject.mkdir(parents=True)
+        corpus_root.mkdir()
+        _symlink_or_skip(
+            corpus_root / "9708", real_subject, target_is_directory=True
+        )
+        escaped_destination = real_subject / "2024" / candidate.filename
+    else:
+        real_year = outside_dir / "2024"
+        real_year.mkdir(parents=True)
+        (corpus_root / "9708").mkdir(parents=True)
+        _symlink_or_skip(
+            corpus_root / "9708" / "2024",
+            real_year,
+            target_is_directory=True,
+        )
+        escaped_destination = real_year / candidate.filename
+
+    requested = []
+
+    def fake_urlopen(request, *, timeout):
+        requested.append(request.full_url)
+        return FakeResponse()
+
+    monkeypatch.setattr(crawler, "urlopen", fake_urlopen)
+    summary = download_corpus(
+        (candidate,), root=corpus_root, request_delay=0, retries=0
+    )
+
+    assert summary.failed == 1
+    assert requested == []
+    assert not escaped_destination.exists()
