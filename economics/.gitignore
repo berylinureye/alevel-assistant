@@ -4,3 +4,7 @@ __pycache__/
 .venv/
 data/papers/
 *.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

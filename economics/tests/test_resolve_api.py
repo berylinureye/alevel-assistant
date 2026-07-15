@@ -437,5 +437,10 @@ def test_standalone_app_exposes_only_the_economics_product_routes():
         if route.path not in {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
     }
 
-    assert route_paths == {"/api/v1/economics/papers/resolve"}
+    assert route_paths == {
+        "/api/v1/economics/papers/resolve",
+        "/api/v1/economics/marking-runs",
+        "/api/v1/economics/marking-runs/{run_id}",
+        "/api/v1/economics/marking-runs/{run_id}/teacher-review",
+    }
     assert all("math" not in route.path.lower() for route in standalone_app.routes)
