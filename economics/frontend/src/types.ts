@@ -1,9 +1,13 @@
 export type VerificationStatus = 'verified' | 'unverified' | 'rejected'
 
 export interface SourceProvenance {
-  qpSha256?: string
-  msSha256?: string
-  parserVersion?: string
+  paperCanonical: string
+  questionNumber: string
+  qpSha256: string
+  msSha256: string
+  parserVersion: string
+  confidence: number
+  verificationStatus: VerificationStatus
   [key: string]: unknown
 }
 
@@ -12,7 +16,7 @@ export interface ResolvedSource {
   paperCanonical: string
   questionNumber: string
   questionText: string
-  maxMark: number | null
+  maxMark: number
   genericMarkSchemeText: string
   markSchemeText: string
   indicativeContent: string
@@ -70,7 +74,11 @@ export interface MarkingRun {
   evidence: Record<string, unknown>
   modelReview: ModelReview
   consistencyIssues: string[]
-  provenance: Record<string, unknown>
+  provenance: {
+    paperCanonical: string
+    questionNumber: string
+    [key: string]: unknown
+  }
   teacherReviews: TeacherReviewRecord[]
 }
 

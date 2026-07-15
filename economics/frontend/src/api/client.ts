@@ -69,11 +69,38 @@ function firstBoolean(...values: unknown[]): boolean | undefined {
   return values.find((value): value is boolean => typeof value === 'boolean')
 }
 
-function numberArray(value: unknown): number[] {
-  if (!Array.isArray(value)) return []
-  return value.filter(
-    (item): item is number => typeof item === 'number' && Number.isInteger(item) && item > 0,
-  )
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value : undefined
+}
+
+function sha256Digest(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : undefined
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+    ? value
+    : undefined
+}
+
+function positiveIntegerArray(value: unknown): number[] | undefined {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    !value.every(
+      (item): item is number => typeof item === 'number' && Number.isInteger(item) && item > 0,
+    )
+  ) return undefined
+  return [...value]
+}
+
+function pageArrayFromLocations(...values: unknown[]): number[] | undefined {
+  const provided = values.filter((value) => value !== undefined)
+  if (provided.length === 0) return undefined
+  const parsed = provided.map(positiveIntegerArray)
+  return parsed.every((value): value is number[] => value !== undefined)
+    ? parsed[0]
+    : undefined
 }
 
 function endpoint(path: string): string {
@@ -138,29 +165,35 @@ async function requestJson(path: string, init: RequestInit): Promise<JsonRecord>
   return payload
 }
 
-function verificationStatus(value: unknown): VerificationStatus {
-  if (value === 'verified' || value === 'rejected') return value
-  return 'unverified'
+function verificationStatus(value: unknown): VerificationStatus | undefined {
+  if (value === 'verified' || value === 'unverified' || value === 'rejected') return value
+  return undefined
 }
 
-function conservativeVerificationStatus(...values: unknown[]): VerificationStatus {
+function conservativeVerificationStatus(...values: unknown[]): VerificationStatus | undefined {
   const provided = values.filter((value) => value !== undefined)
-  if (provided.length === 0) return 'unverified'
+  if (provided.length === 0) return undefined
   const statuses = provided.map(verificationStatus)
+  if (!statuses.every((status): status is VerificationStatus => status !== undefined)) {
+    return undefined
+  }
   if (statuses.includes('rejected')) return 'rejected'
   return statuses.every((status) => status === 'verified') ? 'verified' : 'unverified'
 }
 
-function conservativeConfidence(...values: unknown[]): number {
+function sourceConfidence(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : undefined
+}
+
+function conservativeConfidence(...values: unknown[]): number | undefined {
   const provided = values.filter((value) => value !== undefined)
-  if (provided.length === 0) return 0
-  if (
-    !provided.every(
-      (value): value is number =>
-        typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1,
-    )
-  ) return 0
-  return Math.min(...provided)
+  if (provided.length === 0) return undefined
+  const parsed = provided.map(sourceConfidence)
+  return parsed.every((value): value is number => value !== undefined)
+    ? Math.min(...parsed)
+    : undefined
 }
 
 const sessionCodes: Record<string, 's' | 'w' | 'm'> = {
@@ -184,40 +217,94 @@ function canonicalQuestionIdentity(value: string): string | undefined {
   return subpart ? `${number}(${subpart})` : number
 }
 
+interface RequestIdentity {
+  paperCode: string
+  paperCanonical: string
+  questionNumber: string
+}
+
+function normaliseRequestIdentity(
+  paperCode: string,
+  questionNumber: string,
+): RequestIdentity | undefined {
+  const paperCanonical = canonicalPaperIdentity(paperCode)
+  const canonicalQuestionNumber = canonicalQuestionIdentity(questionNumber)
+  if (paperCanonical === undefined || canonicalQuestionNumber === undefined) return undefined
+  return {
+    paperCode,
+    paperCanonical,
+    questionNumber: canonicalQuestionNumber,
+  }
+}
+
 function normaliseResolvedSource(
   payload: JsonRecord,
   requestedPaperCode: string,
   requestedQuestionNumber: string,
 ): ResolvedSource {
-  const provenance = recordAt(payload, 'provenance') ?? {}
-  const questionText = firstString(payload.questionText)
-  const rawPaperIdentities = [payload.paperCanonical, provenance.paperCanonical]
-    .filter((value) => value !== undefined)
-  const rawQuestionIdentities = [payload.questionNumber, provenance.questionNumber]
-    .filter((value) => value !== undefined)
+  const provenance = recordAt(payload, 'provenance')
+  const identity = normaliseRequestIdentity(requestedPaperCode, requestedQuestionNumber)
+  const questionText = nonEmptyString(payload.questionText)
+  const maxMark = positiveInteger(payload.maxMark)
+  const markSchemeText = nonEmptyString(payload.markSchemeText)
+  const qpPages = pageArrayFromLocations(
+    payload.qpPages,
+    provenance?.questionPaperPages,
+  )
+  const msPages = pageArrayFromLocations(
+    payload.msPages,
+    provenance?.markSchemePages,
+  )
+  const qpSha256 = sha256Digest(provenance?.qpSha256)
+  const msSha256 = sha256Digest(provenance?.msSha256)
+  const parserVersion = nonEmptyString(provenance?.parserVersion)
+  const provenanceConfidence = sourceConfidence(provenance?.confidence)
+  const provenanceStatus = verificationStatus(provenance?.verificationStatus)
+  const requiresConfirmationValue = firstBoolean(payload.requiresConfirmation)
+  const responseStatus = payload.status
 
   if (
+    !provenance ||
+    !identity ||
     !questionText ||
-    rawPaperIdentities.length === 0 ||
-    rawQuestionIdentities.length === 0 ||
-    !rawPaperIdentities.every((value): value is string => typeof value === 'string') ||
-    !rawQuestionIdentities.every((value): value is string => typeof value === 'string')
+    maxMark === undefined ||
+    !markSchemeText ||
+    !qpPages ||
+    !msPages ||
+    !qpSha256 ||
+    !msSha256 ||
+    !parserVersion ||
+    provenanceConfidence === undefined ||
+    provenanceStatus === undefined ||
+    requiresConfirmationValue === undefined ||
+    (responseStatus !== 'resolved' && responseStatus !== 'requires_confirmation') ||
+    typeof provenance.paperCanonical !== 'string' ||
+    typeof provenance.questionNumber !== 'string'
   ) {
     throw new ApiError({
       code: 'invalid_response',
-      message: '题源响应缺少题目或来源标识。',
+      message: '题源响应缺少完整、有效的题目与评分依据。',
       status: 200,
     })
   }
 
-  const expectedPaperCanonical = canonicalPaperIdentity(requestedPaperCode)
-  const expectedQuestionNumber = canonicalQuestionIdentity(requestedQuestionNumber)
+  const rawPaperCodes = [payload.paperCode, provenance.paperCode]
+    .filter((value) => value !== undefined)
+  const rawPaperCanonicals = [payload.paperCanonical, provenance.paperCanonical]
+    .filter((value) => value !== undefined)
+  const rawQuestionNumbers = [payload.questionNumber, provenance.questionNumber]
+    .filter((value) => value !== undefined)
   if (
-    expectedPaperCanonical === undefined ||
-    expectedQuestionNumber === undefined ||
-    rawPaperIdentities.some((identity) => identity !== expectedPaperCanonical) ||
-    rawQuestionIdentities.some(
-      (identity) => canonicalQuestionIdentity(identity) !== expectedQuestionNumber,
+    rawPaperCodes.some(
+      (value) => typeof value !== 'string' || value !== identity.paperCode,
+    ) ||
+    rawPaperCanonicals.some(
+      (value) => typeof value !== 'string' || value !== identity.paperCanonical,
+    ) ||
+    rawQuestionNumbers.some(
+      (value) =>
+        typeof value !== 'string' ||
+        canonicalQuestionIdentity(value) !== identity.questionNumber,
     )
   ) {
     throw new ApiError({
@@ -235,6 +322,13 @@ function normaliseResolvedSource(
     payload.verificationStatus,
     provenance.verificationStatus,
   )
+  if (confidence === undefined || status === undefined) {
+    throw new ApiError({
+      code: 'invalid_response',
+      message: '题源响应包含无效的核验状态或置信度。',
+      status: 200,
+    })
+  }
   if (status === 'rejected') {
     throw new ApiError({
       code: 'invalid_response',
@@ -243,26 +337,36 @@ function normaliseResolvedSource(
     })
   }
   const requiresConfirmation =
-    (firstBoolean(payload.requiresConfirmation) ?? false) ||
+    requiresConfirmationValue ||
+    responseStatus === 'requires_confirmation' ||
     status !== 'verified' ||
     confidence < 0.8
 
   return {
-    paperCode: requestedPaperCode,
-    paperCanonical: expectedPaperCanonical,
-    questionNumber: expectedQuestionNumber,
+    paperCode: identity.paperCode,
+    paperCanonical: identity.paperCanonical,
+    questionNumber: identity.questionNumber,
     questionText,
-    maxMark: firstNumber(payload.maxMark) ?? null,
+    maxMark,
     genericMarkSchemeText: firstString(payload.genericMarkSchemeText) ?? '',
-    markSchemeText: firstString(payload.markSchemeText) ?? '',
+    markSchemeText,
     indicativeContent: firstString(payload.indicativeContent) ?? '',
     guidance: firstString(payload.guidance) ?? '',
-    qpPages: numberArray(payload.qpPages ?? provenance.questionPaperPages),
-    msPages: numberArray(payload.msPages ?? provenance.markSchemePages),
+    qpPages,
+    msPages,
     extractionConfidence: confidence,
     verificationStatus: status,
     requiresConfirmation,
-    provenance,
+    provenance: {
+      ...provenance,
+      paperCanonical: identity.paperCanonical,
+      questionNumber: identity.questionNumber,
+      qpSha256,
+      msSha256,
+      parserVersion,
+      confidence: provenanceConfidence,
+      verificationStatus: provenanceStatus,
+    },
   }
 }
 
@@ -336,7 +440,7 @@ function normaliseModelReview(value: unknown): MarkingRun['modelReview'] | undef
   return { isConsistent, confidence, issues }
 }
 
-function normaliseMarkingRun(payload: JsonRecord): MarkingRun {
+function normaliseMarkingRun(payload: JsonRecord, identity: RequestIdentity): MarkingRun {
   const runId = firstString(payload.runId)
   const createdAt = firstString(payload.createdAt)
   const paperCode = firstString(payload.paperCode)
@@ -354,7 +458,9 @@ function normaliseMarkingRun(payload: JsonRecord): MarkingRun {
   const evidence = payload.evidence
   const modelReview = normaliseModelReview(payload.modelReview)
   const consistencyIssues = payload.consistencyIssues
-  const provenance = payload.provenance
+  const provenance = recordAt(payload, 'provenance')
+  const provenancePaperCanonical = nonEmptyString(provenance?.paperCanonical)
+  const provenanceQuestionNumber = nonEmptyString(provenance?.questionNumber)
   const teacherReviews = payload.teacherReviews
 
   if (
@@ -379,12 +485,28 @@ function normaliseMarkingRun(payload: JsonRecord): MarkingRun {
     modelReview === undefined ||
     !Array.isArray(consistencyIssues) ||
     !consistencyIssues.every((item) => typeof item === 'string') ||
-    !isRecord(provenance) ||
+    !provenance ||
+    !provenancePaperCanonical ||
+    !provenanceQuestionNumber ||
     !Array.isArray(teacherReviews)
   ) {
     throw new ApiError({
       code: 'invalid_response',
       message: '批改响应缺少必需字段，结果未被展示。',
+      status: 200,
+    })
+  }
+
+  if (
+    paperCode !== identity.paperCode ||
+    paperCanonical !== identity.paperCanonical ||
+    canonicalQuestionIdentity(questionNumber) !== identity.questionNumber ||
+    provenancePaperCanonical !== identity.paperCanonical ||
+    canonicalQuestionIdentity(provenanceQuestionNumber) !== identity.questionNumber
+  ) {
+    throw new ApiError({
+      code: 'invalid_response',
+      message: '批改响应与原请求的试卷代码或完整题号不一致。',
       status: 200,
     })
   }
@@ -406,9 +528,9 @@ function normaliseMarkingRun(payload: JsonRecord): MarkingRun {
   return {
     runId,
     createdAt,
-    paperCode,
-    paperCanonical,
-    questionNumber,
+    paperCode: identity.paperCode,
+    paperCanonical: identity.paperCanonical,
+    questionNumber: identity.questionNumber,
     awardedMark,
     maxMark,
     overallLevel,
@@ -421,7 +543,11 @@ function normaliseMarkingRun(payload: JsonRecord): MarkingRun {
     evidence,
     modelReview,
     consistencyIssues,
-    provenance,
+    provenance: {
+      ...provenance,
+      paperCanonical: identity.paperCanonical,
+      questionNumber: identity.questionNumber,
+    },
     teacherReviews: parsedTeacherReviews,
   }
 }
@@ -449,7 +575,15 @@ export async function createMarkingRun(request: MarkingRunRequest): Promise<Mark
     },
     body: JSON.stringify(request),
   })
-  return normaliseMarkingRun(payload)
+  const identity = normaliseRequestIdentity(request.paperCode, request.questionNumber)
+  if (!identity) {
+    throw new ApiError({
+      code: 'invalid_response',
+      message: '批改请求缺少可验证的试卷代码或完整题号。',
+      status: 200,
+    })
+  }
+  return normaliseMarkingRun(payload, identity)
 }
 
 function normaliseTeacherReview(payload: JsonRecord, runId: string): TeacherReviewRecord {

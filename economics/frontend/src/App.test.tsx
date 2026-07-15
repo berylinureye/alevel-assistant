@@ -32,9 +32,13 @@ const source: ResolvedSource = {
   verificationStatus: 'unverified',
   requiresConfirmation: true,
   provenance: {
+    paperCanonical: '9708_s24_22',
+    questionNumber: '2(b)',
     qpSha256: 'qp-hash',
     msSha256: 'ms-hash',
     parserVersion: 'economics-source-v1',
+    confidence: 0.95,
+    verificationStatus: 'unverified',
   },
 }
 
@@ -75,7 +79,11 @@ const run: MarkingRun = {
   evidence: { claims: [] },
   modelReview: { isConsistent: false, issues: ['source requires review'], confidence: 'medium' },
   consistencyIssues: ['source requires review'],
-  provenance: { strategyVersion: 'economics-essay-v1' },
+  provenance: {
+    paperCanonical: source.paperCanonical,
+    questionNumber: source.questionNumber,
+    strategyVersion: 'economics-essay-v1',
+  },
   teacherReviews: [],
 }
 
@@ -113,6 +121,24 @@ describe('Economics teacher workspace', () => {
     )
 
     expect(screen.getByRole('button', { name: '开始证据优先批改' })).toBeEnabled()
+  })
+
+  it('keeps Essay locked when the client rejects a malformed verified resolver success', async () => {
+    vi.mocked(api.resolvePaperQuestion).mockRejectedValue(
+      new api.ApiError({
+        code: 'invalid_response',
+        message: '题源响应缺少完整、有效的题目与评分依据。',
+        status: 200,
+      }),
+    )
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: '匹配题目与评分标准' }))
+
+    expect(await screen.findByText('题源响应缺少完整、有效的题目与评分依据。')).toBeInTheDocument()
+    expect(screen.getByLabelText('学生 Essay 原文')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '开始证据优先批改' })).toBeDisabled()
+    expect(screen.queryByText(source.questionText)).not.toBeInTheDocument()
   })
 
   it('invalidates source confirmation, essay eligibility and results when an identifier changes', async () => {

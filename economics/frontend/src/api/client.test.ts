@@ -3,6 +3,104 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMarkingRun, resolvePaperQuestion, submitTeacherReview } from './client'
 
 const fetchMock = vi.fn<typeof fetch>()
+const QP_SHA256 = 'a'.repeat(64)
+const MS_SHA256 = 'b'.repeat(64)
+
+const markingRequest = {
+  paperCode: '9708/22/M/J/24',
+  questionNumber: '2(b)',
+  essayText: 'A sufficiently long teacher-provided essay response.',
+  strategyVersion: 'economics-essay-v1',
+  sourceConfirmation: true,
+  ocrStatus: 'not_applicable' as const,
+}
+
+function validResolverPayload(): Record<string, unknown> {
+  return {
+    status: 'resolved',
+    requiresConfirmation: false,
+    paperCode: '9708/22/M/J/24',
+    paperCanonical: '9708_s24_22',
+    questionNumber: '2(b)',
+    extractionConfidence: 0.95,
+    verificationStatus: 'verified',
+    questionText: 'Discuss whether indirect taxes can reduce demerit good consumption.',
+    maxMark: 12,
+    genericMarkSchemeText: '',
+    markSchemeText: 'Level 3: developed analysis and evaluation.',
+    indicativeContent: '',
+    guidance: '',
+    provenance: {
+      paperCanonical: '9708_s24_22',
+      questionNumber: '2(b)',
+      qpSha256: QP_SHA256,
+      msSha256: MS_SHA256,
+      questionPaperPages: [4],
+      markSchemePages: [10, 11],
+      parserVersion: 'economics-source-v1',
+      confidence: 0.95,
+      verificationStatus: 'verified',
+    },
+  }
+}
+
+function validMarkingPayload(): Record<string, unknown> {
+  return {
+    runId: 'run-identity',
+    createdAt: '2026-07-15T08:00:00Z',
+    paperCode: '9708/22/M/J/24',
+    paperCanonical: '9708_s24_22',
+    questionNumber: '2(b)',
+    awardedMark: 9,
+    maxMark: 12,
+    overallLevel: 'Level 3',
+    needsReview: true,
+    confidence: 'medium',
+    aoJudgements: [
+      {
+        ao: 'AO1+AO2',
+        mark: 6,
+        maxMark: 8,
+        level: 'Level 3',
+        rationale: 'Developed analysis.',
+        studentEvidenceQuotes: ['raises marginal cost'],
+        rubricReferences: ['Table A'],
+      },
+      {
+        ao: 'AO3',
+        mark: 3,
+        maxMark: 4,
+        level: 'Level 3',
+        rationale: 'Supported evaluation.',
+        studentEvidenceQuotes: ['depends on elasticity'],
+        rubricReferences: ['Table B'],
+      },
+    ],
+    strengths: ['Developed chain.'],
+    limitingFactors: ['Context is thin.'],
+    improvementActions: ['Name a market.'],
+    evidence: { claims: [] },
+    modelReview: {
+      isConsistent: false,
+      issues: ['source requires review'],
+      confidence: 'medium',
+    },
+    consistencyIssues: ['source requires review'],
+    provenance: {
+      paperCanonical: '9708_s24_22',
+      questionNumber: '2(b)',
+      strategyVersion: 'economics-essay-v1',
+    },
+    teacherReviews: [],
+  }
+}
+
+function jsonResponse(payload: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
 
 describe('Economics API client', () => {
   afterEach(() => {
@@ -25,8 +123,8 @@ describe('Economics API client', () => {
           provenance: {
             paperCanonical: '9708_s24_22',
             questionNumber: '2(b)',
-            qpSha256: 'qp-hash',
-            msSha256: 'ms-hash',
+            qpSha256: QP_SHA256,
+            msSha256: MS_SHA256,
             questionPaperPages: [4],
             markSchemePages: [10, 11],
             parserVersion: 'economics-source-v1',
@@ -85,8 +183,8 @@ describe('Economics API client', () => {
           provenance: {
             paperCanonical: '9708_s24_22',
             questionNumber: '2(b)',
-            qpSha256: 'qp-hash',
-            msSha256: 'ms-hash',
+            qpSha256: QP_SHA256,
+            msSha256: MS_SHA256,
             questionPaperPages: [4],
             markSchemePages: [10, 11],
             parserVersion: 'economics-source-v1',
@@ -119,8 +217,8 @@ describe('Economics API client', () => {
           provenance: {
             paperCanonical: '9708_s24_22',
             questionNumber: '2(b)',
-            qpSha256: 'qp-hash',
-            msSha256: 'ms-hash',
+            qpSha256: QP_SHA256,
+            msSha256: MS_SHA256,
             questionPaperPages: [4],
             markSchemePages: [10, 11],
             parserVersion: 'economics-source-v1',
@@ -167,8 +265,8 @@ describe('Economics API client', () => {
           provenance: {
             paperCanonical,
             questionNumber,
-            qpSha256: 'qp-hash',
-            msSha256: 'ms-hash',
+            qpSha256: QP_SHA256,
+            msSha256: MS_SHA256,
             questionPaperPages: [4],
             markSchemePages: [10, 11],
             parserVersion: 'economics-source-v1',
@@ -200,8 +298,8 @@ describe('Economics API client', () => {
           guidance: 'Accept all valid responses.',
           provenance: {
             paperCanonical: '9708_s24_22',
-            qpSha256: 'qp-hash',
-            msSha256: 'ms-hash',
+            qpSha256: QP_SHA256,
+            msSha256: MS_SHA256,
             questionPaperPages: [4],
             markSchemePages: [10, 11],
             parserVersion: 'economics-source-v1',
@@ -244,8 +342,8 @@ describe('Economics API client', () => {
           guidance: 'Accept all valid responses.',
           provenance: {
             ...provenance,
-            qpSha256: 'qp-hash',
-            msSha256: 'ms-hash',
+            qpSha256: QP_SHA256,
+            msSha256: MS_SHA256,
             questionPaperPages: [4],
             markSchemePages: [10, 11],
             parserVersion: 'economics-source-v1',
@@ -282,8 +380,8 @@ describe('Economics API client', () => {
           provenance: {
             paperCanonical: '9708_s24_22',
             questionNumber: '2(b)',
-            qpSha256: 'qp-hash',
-            msSha256: 'ms-hash',
+            qpSha256: QP_SHA256,
+            msSha256: MS_SHA256,
             questionPaperPages: [4],
             markSchemePages: [10, 11],
             parserVersion: 'economics-source-v1',
@@ -318,8 +416,8 @@ describe('Economics API client', () => {
           provenance: {
             paperCanonical: '9708_s24_22',
             questionNumber: '2(b)',
-            qpSha256: 'qp-hash',
-            msSha256: 'ms-hash',
+            qpSha256: QP_SHA256,
+            msSha256: MS_SHA256,
             questionPaperPages: [4],
             markSchemePages: [10, 11],
             parserVersion: 'economics-source-v1',
@@ -330,6 +428,136 @@ describe('Economics API client', () => {
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
     )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(resolvePaperQuestion('9708/22/M/J/24', '2(b)')).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it.each([
+    {
+      name: 'blank question text',
+      mutate: (payload: Record<string, unknown>) => { payload.questionText = '   ' },
+    },
+    {
+      name: 'non-positive max mark',
+      mutate: (payload: Record<string, unknown>) => { payload.maxMark = 0 },
+    },
+    {
+      name: 'non-integer max mark',
+      mutate: (payload: Record<string, unknown>) => { payload.maxMark = 12.5 },
+    },
+    {
+      name: 'blank question-specific mark scheme',
+      mutate: (payload: Record<string, unknown>) => { payload.markSchemeText = '  ' },
+    },
+    {
+      name: 'empty QP pages',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).questionPaperPages = []
+      },
+    },
+    {
+      name: 'partly invalid QP pages',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).questionPaperPages = [4, 0]
+      },
+    },
+    {
+      name: 'empty MS pages',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).markSchemePages = []
+      },
+    },
+    {
+      name: 'missing provenance object',
+      mutate: (payload: Record<string, unknown>) => { delete payload.provenance },
+    },
+    {
+      name: 'blank QP digest',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).qpSha256 = '  '
+      },
+    },
+    {
+      name: 'malformed QP digest',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).qpSha256 = 'not-a-sha256'
+      },
+    },
+    {
+      name: 'missing MS digest',
+      mutate: (payload: Record<string, unknown>) => {
+        delete (payload.provenance as Record<string, unknown>).msSha256
+      },
+    },
+    {
+      name: 'blank parser version',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).parserVersion = ''
+      },
+    },
+    {
+      name: 'missing provenance confidence',
+      mutate: (payload: Record<string, unknown>) => {
+        delete (payload.provenance as Record<string, unknown>).confidence
+      },
+    },
+    {
+      name: 'out-of-range provenance confidence',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).confidence = 2
+      },
+    },
+    {
+      name: 'missing provenance verification status',
+      mutate: (payload: Record<string, unknown>) => {
+        delete (payload.provenance as Record<string, unknown>).verificationStatus
+      },
+    },
+    {
+      name: 'invalid provenance verification status',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).verificationStatus = 'trusted'
+      },
+    },
+    {
+      name: 'invalid top-level confidence',
+      mutate: (payload: Record<string, unknown>) => { payload.extractionConfidence = '0.95' },
+    },
+    {
+      name: 'invalid top-level verification status',
+      mutate: (payload: Record<string, unknown>) => { payload.verificationStatus = 'trusted' },
+    },
+  ])('rejects a resolver success with $name', async ({ mutate }) => {
+    const payload = validResolverPayload()
+    mutate(payload)
+    fetchMock.mockResolvedValue(jsonResponse(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(resolvePaperQuestion('9708/22/M/J/24', '2(b)')).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it.each([
+    {
+      name: 'top-level paper code',
+      mutate: (payload: Record<string, unknown>) => {
+        payload.paperCode = '9708/23/M/J/24'
+      },
+    },
+    {
+      name: 'provenance paper code',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).paperCode = '9708/23/M/J/24'
+      },
+    },
+  ])('rejects a resolver response with a conflicting $name when provided', async ({ mutate }) => {
+    const payload = validResolverPayload()
+    mutate(payload)
+    fetchMock.mockResolvedValue(jsonResponse(payload))
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(resolvePaperQuestion('9708/22/M/J/24', '2(b)')).rejects.toEqual(
@@ -401,7 +629,11 @@ describe('Economics API client', () => {
           evidence: { claims: [] },
           modelReview: { isConsistent: false, issues: ['source requires review'], confidence: 'medium' },
           consistencyIssues: ['source requires review'],
-          provenance: { strategyVersion: 'economics-essay-v1' },
+          provenance: {
+            paperCanonical: '9708_s24_22',
+            questionNumber: '2(b)',
+            strategyVersion: 'economics-essay-v1',
+          },
           teacherReviews: [],
         }),
         { status: 201, headers: { 'Content-Type': 'application/json' } },
@@ -455,6 +687,89 @@ describe('Economics API client', () => {
       }),
     ).rejects.toEqual(expect.objectContaining({ code: 'invalid_response' }))
   })
+
+  it.each([
+    ['paper code', 'paperCode', '9708/23/M/J/24'],
+    ['paper canonical', 'paperCanonical', '9708_s24_23'],
+    ['question number', 'questionNumber', '2(a)'],
+  ])('rejects a marking response with a mismatched top-level %s', async (
+    _name,
+    field,
+    value,
+  ) => {
+    const payload = validMarkingPayload()
+    payload[field] = value
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it.each([
+    ['top-level paper code', 'top', 'paperCode'],
+    ['top-level paper canonical', 'top', 'paperCanonical'],
+    ['top-level question number', 'top', 'questionNumber'],
+    ['provenance paper canonical', 'provenance', 'paperCanonical'],
+    ['provenance question number', 'provenance', 'questionNumber'],
+  ])('rejects a marking response missing its %s', async (_name, location, field) => {
+    const payload = validMarkingPayload()
+    const target = location === 'top'
+      ? payload
+      : payload.provenance as Record<string, unknown>
+    delete target[field]
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it.each([
+    ['paper canonical', 'paperCanonical', '9708_s24_23'],
+    ['question number', 'questionNumber', '3(b)'],
+  ])('rejects contradictory marking top-level and provenance %s', async (
+    _name,
+    field,
+    value,
+  ) => {
+    const payload = validMarkingPayload()
+    ;(payload.provenance as Record<string, unknown>)[field] = value
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it('accepts compact and parenthesised marking question identities as equivalent', async () => {
+    const payload = validMarkingPayload()
+    payload.questionNumber = '2b'
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const run = await createMarkingRun(markingRequest)
+
+    expect(run.questionNumber).toBe('2(b)')
+  })
+
+  it.each(['2-b', '2(b)(i)', '2bb', 'question two b']) (
+    'rejects an illegal marking question identity %s without inference',
+    async (questionNumber) => {
+      const payload = validMarkingPayload()
+      payload.questionNumber = questionNumber
+      ;(payload.provenance as Record<string, unknown>).questionNumber = questionNumber
+      fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+        expect.objectContaining({ code: 'invalid_response' }),
+      )
+    },
+  )
 
   it('parses the exact append-only teacher review response', async () => {
     fetchMock.mockResolvedValue(
