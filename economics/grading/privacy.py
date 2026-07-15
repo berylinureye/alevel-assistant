@@ -225,10 +225,10 @@ def _iter_embedded_essay_spans(
     value: str,
     substring_automaton: _SubstringAutomaton,
 ) -> Iterator[str]:
-    """Select disjoint spans from the longest essay match at every start.
+    """Yield components of the union of every eligible embedded essay match.
 
-    The suffix-automaton scan and the interval selection are both linear in the
-    normalised field length. No emitted character can contribute to two spans.
+    Character and internal-edge intervals are unioned independently, so overlapping
+    candidates remain visible without giving any authored position extra capacity.
     """
 
     transitions, suffix_links, maximum_lengths = substring_automaton
@@ -249,11 +249,9 @@ def _iter_embedded_essay_spans(
         original_index = len(value) - reversed_index - 1
         longest_prefix_matches[original_index] = matched_length
 
-    best_coverage = [0] * (len(value) + 1)
-    selected_lengths = [0] * len(value)
-    for index in range(len(value) - 1, -1, -1):
-        match_length = longest_prefix_matches[index]
-        skip_coverage = best_coverage[index + 1]
+    character_deltas = [0] * (len(value) + 1)
+    edge_deltas = [0] * len(value)
+    for index, match_length in enumerate(longest_prefix_matches):
         end = index + match_length
         short_match_is_isolated = (
             match_length > 0
@@ -263,23 +261,41 @@ def _iter_embedded_essay_spans(
         # One- to three-character shards must be complete authored tokens. Longer
         # matches carry enough adjacency to identify them even inside prose.
         if match_length < 4 and not short_match_is_isolated:
-            best_coverage[index] = skip_coverage
             continue
-        take_coverage = match_length + best_coverage[index + match_length]
-        if take_coverage >= skip_coverage:
-            best_coverage[index] = take_coverage
-            selected_lengths[index] = match_length
-        else:
-            best_coverage[index] = skip_coverage
+
+        character_deltas[index] += 1
+        character_deltas[end] -= 1
+        if match_length > 1:
+            edge_deltas[index] += 1
+            edge_deltas[end - 1] -= 1
+
+    active_characters = [False] * len(value)
+    coverage = 0
+    for index in range(len(value)):
+        coverage += character_deltas[index]
+        active_characters[index] = coverage > 0
+
+    active_edges = [False] * max(0, len(value) - 1)
+    coverage = 0
+    for index in range(len(active_edges)):
+        coverage += edge_deltas[index]
+        active_edges[index] = coverage > 0
 
     index = 0
     while index < len(value):
-        selected_length = selected_lengths[index]
-        if selected_length:
-            yield value[index : index + selected_length]
-            index += selected_length
-        else:
+        if not active_characters[index]:
             index += 1
+            continue
+
+        start = index
+        while (
+            index < len(active_edges)
+            and active_edges[index]
+            and active_characters[index + 1]
+        ):
+            index += 1
+        yield value[start : index + 1]
+        index += 1
 
 
 __all__ = [

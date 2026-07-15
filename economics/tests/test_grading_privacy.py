@@ -141,6 +141,25 @@ def test_failed_prefix_match_does_not_skip_an_overlapping_shard_start():
     assert reconstructs_complete_essay(essay_text, evidence, rubric) is True
 
 
+def test_overlapping_candidates_share_authored_capacity_without_losing_edges():
+    essay_text = "abcdef123456789defXZ"
+    assert len(essay_text) == 20
+    evidence = _evidence(
+        claims=("[abcdefX]", "abcdef", "123456789", "Z")
+    )
+
+    assert reconstructs_complete_essay(essay_text, evidence) is True
+
+
+def test_overlapping_candidates_do_not_duplicate_shared_authored_characters():
+    essay_text = "abcdef123456789defXZ"
+    evidence = _evidence(
+        claims=("[abcdefX]", "123456789", "Z")
+    )
+
+    assert reconstructs_complete_essay(essay_text, evidence) is False
+
+
 def test_arbitrary_wrapper_cannot_hide_complete_essay_in_model_version():
     essay_text = "abcdefghijklmnopqrst"
     grade = _grade(model_version=f"PREFIX {essay_text} SUFFIX")

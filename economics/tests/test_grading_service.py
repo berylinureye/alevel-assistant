@@ -1484,6 +1484,37 @@ def test_nfkc_combining_sequence_split_across_passes_is_rejected():
     assert [call[0] for call in client.calls] == ["evidence", "rubric"]
 
 
+def test_overlapping_embedded_candidates_are_rejected_in_evidence_pass():
+    essay_text = "abcdef123456789defXZ"
+    evidence = _evidence().model_copy(
+        update={
+            "claims": ("[abcdefX]", "abcdef", "123456789", "Z"),
+            "analysis_chains": (),
+            "contextual_application": (),
+            "evaluation": (),
+            "judgement": (),
+            "diagram_references": (),
+            "student_quotes": ("123456789",),
+        }
+    )
+    client = FakeStructuredModelClient(
+        {
+            "evidence": evidence,
+            "rubric": _rubric(),
+            "review": _review(),
+        }
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence"]
+
+
 def test_arbitrary_level_fields_cannot_reconstruct_shortest_essay():
     essay_text = "abcdefghijKLMNOPQRST"
     evidence = _evidence().model_copy(
