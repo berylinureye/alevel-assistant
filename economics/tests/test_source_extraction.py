@@ -220,6 +220,26 @@ def test_repository_round_trips_exact_source_evidence_and_available_numbers(tmp_
     assert loaded.verification_status == "verified"
 
 
+def test_repository_reports_current_canonical_asset_hashes(tmp_path):
+    corpus_root = tmp_path / "current-assets"
+    asset = _asset_from_pages(
+        corpus_root,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=("2(a)\nIndicative content\nExplain a valid chain.",),
+    )
+    repository = CorpusRepository(
+        tmp_path / "current-assets.sqlite3",
+        corpus_root=corpus_root,
+    )
+
+    hashes = repository.current_asset_hashes(PAPER_CODE)
+
+    assert hashes.qp_sha256 == asset.qp_sha256
+    assert hashes.ms_sha256 == asset.ms_sha256
+    assert not hasattr(hashes, "qp_bytes")
+    assert not hasattr(hashes, "qp_path")
+
+
 def test_index_asset_extracts_only_paired_questions_and_persists_provenance(tmp_path):
     asset = _asset_from_pages(
         tmp_path,

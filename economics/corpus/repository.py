@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -91,6 +91,14 @@ qp_sha256, ms_sha256, parser_version, confidence, verification_status
 """
 
 _MAX_PDF_BYTES = 50 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class CurrentAssetHashes:
+    """Current digests from secure canonical QP/MS byte snapshots."""
+
+    qp_sha256: str
+    ms_sha256: str
 
 
 def _validate_paper_code(paper_code: PaperCode) -> PaperCode:
@@ -389,6 +397,30 @@ class CorpusRepository:
             ).fetchall()
         numbers = tuple(QuestionNumber.parse(row[0]) for row in rows)
         return tuple(sorted(numbers, key=_question_sort_key))
+
+    def current_asset_hashes(
+        self,
+        paper_code: PaperCode,
+    ) -> CurrentAssetHashes:
+        """Hash secure, bounded snapshots of one canonical local QP/MS pair."""
+
+        code = _validate_paper_code(paper_code)
+        filename_prefix = f"{code.subject}_{code.session}{code.year % 100:02d}"
+        suffix = f"{code.paper}{code.variant}.pdf"
+        qp_snapshot = _read_nofollow_snapshot(
+            self.corpus_root,
+            year=code.year,
+            filename=f"{filename_prefix}_qp_{suffix}",
+        )
+        ms_snapshot = _read_nofollow_snapshot(
+            self.corpus_root,
+            year=code.year,
+            filename=f"{filename_prefix}_ms_{suffix}",
+        )
+        return CurrentAssetHashes(
+            qp_sha256=hashlib.sha256(qp_snapshot).hexdigest(),
+            ms_sha256=hashlib.sha256(ms_snapshot).hexdigest(),
+        )
 
     def index_asset(
         self,

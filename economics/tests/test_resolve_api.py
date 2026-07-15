@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -15,8 +16,10 @@ from economics.domain.sources import QuestionSourcePack
 
 PAPER_INPUT = "9708/22/M/J/24"
 PAPER_CODE = PaperCode.parse(PAPER_INPUT)
-QP_HASH = "1" * 64
-MS_HASH = "2" * 64
+QP_BYTES = b"%PDF-QP fixture"
+MS_BYTES = b"%PDF-MS fixture"
+QP_HASH = hashlib.sha256(QP_BYTES).hexdigest()
+MS_HASH = hashlib.sha256(MS_BYTES).hexdigest()
 
 
 def _repository(tmp_path: Path) -> CorpusRepository:
@@ -57,12 +60,21 @@ def _write_assets(
     qp: bool = True,
     ms: bool = True,
 ) -> None:
-    paper_dir = repository.corpus_root / "9708" / "2024"
+    _write_canonical_assets(repository.corpus_root, qp=qp, ms=ms)
+
+
+def _write_canonical_assets(
+    corpus_root: Path,
+    *,
+    qp: bool = True,
+    ms: bool = True,
+) -> None:
+    paper_dir = corpus_root / "9708" / "2024"
     paper_dir.mkdir(parents=True, exist_ok=True)
     if qp:
-        (paper_dir / "9708_s24_qp_22.pdf").write_bytes(b"%PDF-QP fixture")
+        (paper_dir / "9708_s24_qp_22.pdf").write_bytes(QP_BYTES)
     if ms:
-        (paper_dir / "9708_s24_ms_22.pdf").write_bytes(b"%PDF-MS fixture")
+        (paper_dir / "9708_s24_ms_22.pdf").write_bytes(MS_BYTES)
 
 
 def _client(repository: CorpusRepository) -> TestClient:
@@ -265,6 +277,108 @@ def test_resolve_refuses_a_rejected_source_pack(tmp_path):
             },
         }
     }
+
+
+@pytest.mark.parametrize("symlink_level", ("root", "subject", "year"))
+def test_resolve_never_trusts_assets_through_a_symlinked_directory(
+    tmp_path,
+    symlink_level,
+):
+    external_root = tmp_path / "external-papers"
+    _write_canonical_assets(external_root)
+    corpus_root = tmp_path / "configured-papers"
+    try:
+        if symlink_level == "root":
+            corpus_root.symlink_to(external_root, target_is_directory=True)
+        elif symlink_level == "subject":
+            corpus_root.mkdir()
+            (corpus_root / "9708").symlink_to(
+                external_root / "9708",
+                target_is_directory=True,
+            )
+        else:
+            (corpus_root / "9708").mkdir(parents=True)
+            (corpus_root / "9708" / "2024").symlink_to(
+                external_root / "9708" / "2024",
+                target_is_directory=True,
+            )
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    repository = CorpusRepository(
+        tmp_path / f"{symlink_level}.sqlite3",
+        corpus_root=corpus_root,
+    )
+    repository.save(_source_pack())
+
+    response = _resolve(_client(repository))
+
+    assert response.status_code == 409
+    assert response.json()["error"] == {
+        "code": "source_incomplete",
+        "message": "The exact question paper and mark scheme pair is incomplete.",
+        "details": {
+            "paperCanonical": "9708_s24_22",
+            "missingAssets": ["qp", "ms"],
+        },
+    }
+
+
+def test_resolve_rejects_valid_pdf_hash_drift_without_leaking_actual_hashes(
+    tmp_path,
+):
+    repository = _repository(tmp_path)
+    repository.save(_source_pack())
+    _write_assets(repository)
+    replacement = b"%PDF-replaced question paper"
+    qp_path = (
+        repository.corpus_root / "9708" / "2024" / "9708_s24_qp_22.pdf"
+    )
+    qp_path.write_bytes(replacement)
+
+    response = _resolve(_client(repository))
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": {
+            "code": "source_stale",
+            "message": "The indexed source pack no longer matches the canonical assets.",
+            "details": {
+                "paperCanonical": "9708_s24_22",
+                "questionNumber": "2(b)",
+                "reason": "hash_mismatch",
+            },
+        }
+    }
+    assert hashlib.sha256(replacement).hexdigest() not in response.text
+    assert str(qp_path) not in response.text
+
+
+def test_resolve_rejects_non_pdf_drift_without_leaking_asset_content(tmp_path):
+    repository = _repository(tmp_path)
+    repository.save(_source_pack())
+    _write_assets(repository)
+    invalid_content = b"secret-like non-PDF content"
+    ms_path = (
+        repository.corpus_root / "9708" / "2024" / "9708_s24_ms_22.pdf"
+    )
+    ms_path.write_bytes(invalid_content)
+
+    response = _resolve(_client(repository))
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": {
+            "code": "source_stale",
+            "message": "The indexed source pack no longer matches the canonical assets.",
+            "details": {
+                "paperCanonical": "9708_s24_22",
+                "questionNumber": "2(b)",
+                "reason": "invalid_asset",
+            },
+        }
+    }
+    assert invalid_content.decode() not in response.text
+    assert str(ms_path) not in response.text
 
 
 @pytest.mark.parametrize(

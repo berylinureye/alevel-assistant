@@ -101,6 +101,65 @@ def _is_regular_nonsymlink(path: Path) -> bool:
     return stat.S_ISREG(mode) and not stat.S_ISLNK(mode)
 
 
+def _is_real_directory(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except OSError:
+        return False
+    return stat.S_ISDIR(mode) and not stat.S_ISLNK(mode)
+
+
+def _missing_assets(
+    corpus_root: Path,
+    paper_code: PaperCode,
+) -> list[str]:
+    root = Path(corpus_root)
+    subject_directory = root / paper_code.subject
+    paper_directory = subject_directory / str(paper_code.year)
+    if not all(
+        _is_real_directory(path)
+        for path in (root, subject_directory, paper_directory)
+    ):
+        return ["qp", "ms"]
+    return [
+        asset_type
+        for asset_type, path in _canonical_asset_paths(root, paper_code).items()
+        if not _is_regular_nonsymlink(path)
+    ]
+
+
+def _raise_source_incomplete(
+    paper_code: PaperCode,
+    missing_assets: list[str],
+) -> None:
+    raise ResolveApiError(
+        409,
+        "source_incomplete",
+        "The exact question paper and mark scheme pair is incomplete.",
+        {
+            "paperCanonical": paper_code.canonical,
+            "missingAssets": missing_assets,
+        },
+    )
+
+
+def _raise_source_stale(
+    paper_code: PaperCode,
+    question_number: QuestionNumber,
+    reason: str,
+) -> None:
+    raise ResolveApiError(
+        409,
+        "source_stale",
+        "The indexed source pack no longer matches the canonical assets.",
+        {
+            "paperCanonical": paper_code.canonical,
+            "questionNumber": question_number.canonical,
+            "reason": reason,
+        },
+    )
+
+
 def _source_response(pack: QuestionSourcePack) -> ResolveResponse:
     requires_confirmation = (
         pack.verification_status != "verified" or pack.confidence < 0.8
@@ -150,12 +209,7 @@ def resolve_paper_question(
     available = repository.available_question_numbers(code)
     pack = repository.resolve(code, number)
 
-    asset_paths = _canonical_asset_paths(repository.corpus_root, code)
-    missing_assets = [
-        asset_type
-        for asset_type, path in asset_paths.items()
-        if not _is_regular_nonsymlink(path)
-    ]
+    missing_assets = _missing_assets(repository.corpus_root, code)
     paper_is_indexed = bool(available) or pack is not None
 
     if missing_assets:
@@ -166,15 +220,7 @@ def resolve_paper_question(
                 "No Economics paper was found for the supplied paper code.",
                 {"paperCanonical": code.canonical},
             )
-        raise ResolveApiError(
-            409,
-            "source_incomplete",
-            "The exact question paper and mark scheme pair is incomplete.",
-            {
-                "paperCanonical": code.canonical,
-                "missingAssets": missing_assets,
-            },
-        )
+        _raise_source_incomplete(code, missing_assets)
 
     if not paper_is_indexed:
         raise ResolveApiError(
@@ -209,5 +255,21 @@ def resolve_paper_question(
                 "verificationStatus": pack.verification_status,
             },
         )
+
+    try:
+        current_hashes = repository.current_asset_hashes(code)
+    except ValueError:
+        missing_assets = _missing_assets(repository.corpus_root, code)
+        if missing_assets:
+            _raise_source_incomplete(code, missing_assets)
+        _raise_source_stale(code, number, "invalid_asset")
+    except RuntimeError:
+        _raise_source_stale(code, number, "integrity_unavailable")
+
+    if (
+        current_hashes.qp_sha256 != pack.qp_sha256
+        or current_hashes.ms_sha256 != pack.ms_sha256
+    ):
+        _raise_source_stale(code, number, "hash_mismatch")
 
     return _source_response(pack)
