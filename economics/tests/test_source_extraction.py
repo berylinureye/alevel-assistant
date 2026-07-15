@@ -182,6 +182,34 @@ def test_special_economics_mark_scheme_markers_are_retained(mark_scheme_text):
     assert "Accept all valid responses" in combined
 
 
+def test_generic_mark_scheme_does_not_mix_question_specific_ao_allocations():
+    pages = {
+        1: (
+            "Generic marking tables\n"
+            "AO1 rewards knowledge.\n"
+            "AO2 rewards analysis.\n"
+            "AO3 rewards evaluation.\n"
+            "Level descriptors use best fit."
+        ),
+        2: (
+            "2(a)\n"
+            "Award up to 3 marks for AO1, up to 3 marks for AO2, "
+            "and up to 2 marks for AO3."
+        ),
+        3: (
+            "2(b)\n"
+            "AO1 and AO2 out of 8 marks. AO3 out of 4 marks."
+        ),
+    }
+
+    generic = extract_generic_mark_scheme_text(pages)
+
+    assert "Generic marking tables" in generic
+    assert "AO1 rewards knowledge" in generic
+    assert "up to 3 marks" not in generic
+    assert "AO1 and AO2 out of 8 marks" not in generic
+
+
 def test_page_aware_extraction_uses_one_based_pages_and_merges_repeated_blocks():
     question_pages = {
         2: "2\n(a)\nExplain an invented change. [8]",

@@ -10,7 +10,7 @@ from typing import Mapping, Sequence, Union
 import pymupdf
 
 
-PARSER_VERSION = "economics-source-v3"
+PARSER_VERSION = "economics-source-v4"
 
 _FULL_SUBPART_HEADER = re.compile(
     r"^(?P<number>[1-9][0-9]*)\s*\(\s*(?P<part>[a-z])\s*\)\s*$",
@@ -33,6 +33,7 @@ _MARK_SCHEME_MAX_MARK = re.compile(
     re.IGNORECASE,
 )
 _GENERIC_MARKER = re.compile(r"\b(?:AO[123]|Level(?:\s+[0-9]+)?)\b", re.IGNORECASE)
+_GENERIC_MARKER_FAMILY = re.compile(r"\b(AO[123]|Level)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -298,7 +299,7 @@ def extract_pdf_pages_from_bytes(data: bytes) -> dict[int, str]:
 
 
 def extract_generic_mark_scheme_text(pages: PageTexts) -> str:
-    """Retain generic preamble plus AO/level lines outside that preamble."""
+    """Retain the generic preamble without mixing later question allocations."""
 
     prefix: list[str] = []
     marker_lines: list[str] = []
@@ -312,7 +313,21 @@ def extract_generic_mark_scheme_text(pages: PageTexts) -> str:
             elif _GENERIC_MARKER.search(line) is not None:
                 marker_lines.append(line)
 
-    retained = prefix + [line for line in marker_lines if line not in prefix]
+    retained = list(prefix)
+    seen_families = {
+        match.group(1).upper()
+        for line in retained
+        for match in _GENERIC_MARKER_FAMILY.finditer(line)
+    }
+    for line in marker_lines:
+        line_families = {
+            match.group(1).upper()
+            for match in _GENERIC_MARKER_FAMILY.finditer(line)
+        }
+        if line_families - seen_families:
+            if line not in retained:
+                retained.append(line)
+            seen_families.update(line_families)
     return "\n".join(retained).strip()
 
 
