@@ -1,5 +1,7 @@
 import hashlib
+from http.client import IncompleteRead
 from io import BytesIO
+from pathlib import Path
 from urllib.error import HTTPError
 
 import pytest
@@ -57,6 +59,45 @@ def test_manifest_excludes_incomplete_pairs_and_reports_missing_asset(tmp_path, 
 
     assert build_manifest(tmp_path) == []
     assert "missing ms" in caplog.text.lower()
+
+
+@pytest.mark.parametrize(
+    "relative_directory",
+    (Path("9708/2023"), Path("archive/2024")),
+)
+def test_manifest_rejects_assets_outside_the_exact_subject_year_directory(
+    tmp_path, relative_directory
+):
+    paper_dir = tmp_path / relative_directory
+    paper_dir.mkdir(parents=True)
+    (paper_dir / "9708_s24_qp_22.pdf").write_bytes(PDF_BYTES)
+    (paper_dir / "9708_s24_ms_22.pdf").write_bytes(PDF_BYTES)
+
+    assert build_manifest(tmp_path) == []
+
+
+def test_manifest_does_not_pair_assets_across_directories(tmp_path):
+    qp_dir = tmp_path / "9708" / "2024"
+    ms_dir = tmp_path / "9708" / "2025"
+    qp_dir.mkdir(parents=True)
+    ms_dir.mkdir(parents=True)
+    (qp_dir / "9708_s24_qp_22.pdf").write_bytes(PDF_BYTES)
+    (ms_dir / "9708_s24_ms_22.pdf").write_bytes(PDF_BYTES)
+
+    assert build_manifest(tmp_path) == []
+
+
+def test_manifest_excludes_an_entire_ambiguous_duplicate_group(tmp_path, caplog):
+    paper_dir = tmp_path / "9708" / "2024"
+    duplicate_dir = tmp_path / "staging"
+    paper_dir.mkdir(parents=True)
+    duplicate_dir.mkdir()
+    (paper_dir / "9708_s24_qp_22.pdf").write_bytes(PDF_BYTES)
+    (paper_dir / "9708_s24_ms_22.pdf").write_bytes(PDF_BYTES)
+    (duplicate_dir / "9708_s24_qp_22.pdf").write_bytes(PDF_BYTES)
+
+    assert build_manifest(tmp_path) == []
+    assert "ambiguous" in caplog.text.lower()
 
 
 def test_generate_candidates_uses_strict_deterministic_source_defaults():
@@ -266,3 +307,261 @@ def test_download_retries_only_a_finite_number_of_transient_failures(
 
     assert attempts == 3
     assert summary.downloaded == 1
+
+
+def test_download_retries_an_incomplete_protocol_read(tmp_path, monkeypatch):
+    attempts = 0
+
+    class TruncatedResponse(FakeResponse):
+        def read(self, size=-1):
+            raise IncompleteRead(b"%PDF-1.7\n", 100)
+
+    def fake_urlopen(_request, *, timeout):
+        nonlocal attempts
+        attempts += 1
+        return TruncatedResponse() if attempts == 1 else FakeResponse()
+
+    monkeypatch.setattr(crawler, "urlopen", fake_urlopen)
+    candidate = generate_candidates(
+        year_start=24,
+        year_end=24,
+        sessions=("s",),
+        papers=(2,),
+        variants=(2,),
+        types=("qp",),
+    )[0]
+
+    summary = download_corpus(
+        (candidate,),
+        root=tmp_path,
+        request_delay=0,
+        retry_backoff=0,
+        retries=1,
+    )
+
+    assert attempts == 2
+    assert summary.downloaded == 1
+
+
+def test_download_retries_a_silently_truncated_content_length(tmp_path, monkeypatch):
+    attempts = 0
+
+    class TruncatedLengthResponse(FakeResponse):
+        def __init__(self):
+            super().__init__()
+            self.headers["Content-Length"] = str(len(PDF_BYTES) + 100)
+
+    def fake_urlopen(_request, *, timeout):
+        nonlocal attempts
+        attempts += 1
+        return TruncatedLengthResponse() if attempts == 1 else FakeResponse()
+
+    monkeypatch.setattr(crawler, "urlopen", fake_urlopen)
+    candidate = generate_candidates(
+        year_start=24,
+        year_end=24,
+        sessions=("s",),
+        papers=(2,),
+        variants=(2,),
+        types=("qp",),
+    )[0]
+
+    summary = download_corpus(
+        (candidate,),
+        root=tmp_path,
+        request_delay=0,
+        retry_backoff=0,
+        retries=1,
+    )
+
+    assert attempts == 2
+    assert summary.downloaded == 1
+
+
+def test_one_unexpected_worker_error_does_not_abort_the_batch(tmp_path, monkeypatch):
+    candidates = generate_candidates(
+        year_start=24,
+        year_end=24,
+        sessions=("s",),
+        papers=(2,),
+        variants=(2,),
+        types=("qp", "ms"),
+    )
+
+    def fake_urlopen(request, *, timeout):
+        if "_qp_" in request.full_url:
+            raise RuntimeError("single-candidate failure")
+        return FakeResponse()
+
+    monkeypatch.setattr(crawler, "urlopen", fake_urlopen)
+
+    summary = download_corpus(
+        candidates,
+        root=tmp_path,
+        request_delay=0,
+        retries=0,
+        max_workers=2,
+    )
+
+    assert summary.failed == 1
+    assert summary.downloaded == 1
+
+
+@pytest.mark.parametrize(
+    ("argument", "value"),
+    [
+        ("request_delay", True),
+        ("request_delay", float("nan")),
+        ("request_delay", float("inf")),
+        ("request_delay", 10**1000),
+        ("request_delay", 60.01),
+        ("retry_backoff", True),
+        ("retry_backoff", float("nan")),
+        ("retry_backoff", float("inf")),
+        ("retry_backoff", 10**1000),
+        ("retry_backoff", 60.01),
+        ("timeout", True),
+        ("timeout", float("nan")),
+        ("timeout", float("inf")),
+        ("timeout", 10**1000),
+        ("timeout", 120.01),
+    ],
+)
+def test_download_rejects_non_finite_or_unbounded_timing_values(
+    tmp_path, argument, value
+):
+    kwargs = {"request_delay": 0, "retry_backoff": 0, "timeout": 1}
+    kwargs[argument] = value
+
+    with pytest.raises(ValueError, match=argument):
+        download_corpus((), root=tmp_path, **kwargs)
+
+
+def test_cli_does_not_allow_an_arbitrary_download_root():
+    assert "--root" not in crawler._parser()._option_string_actions
+
+
+def test_download_rejects_duplicate_candidates_before_network(tmp_path, monkeypatch):
+    candidate = generate_candidates(
+        year_start=24,
+        year_end=24,
+        sessions=("s",),
+        papers=(2,),
+        variants=(2,),
+        types=("qp",),
+    )[0]
+
+    monkeypatch.setattr(
+        crawler,
+        "urlopen",
+        lambda *_args, **_kwargs: pytest.fail("network must not be used"),
+    )
+
+    with pytest.raises(ValueError, match="Duplicate candidate"):
+        download_corpus(
+            (candidate, candidate), root=tmp_path, request_delay=0, retries=0
+        )
+
+
+def test_download_rejects_candidate_subclasses_before_network(tmp_path, monkeypatch):
+    class RedirectedCandidate(PaperCandidate):
+        @property
+        def url(self):
+            return "https://evil.test/override.pdf"
+
+        def local_path(self, root):
+            return Path(root).parent / "escaped.pdf"
+
+    candidate = RedirectedCandidate(
+        year=2024,
+        session="s",
+        paper=2,
+        variant=2,
+        file_type="qp",
+    )
+    monkeypatch.setattr(
+        crawler,
+        "urlopen",
+        lambda *_args, **_kwargs: pytest.fail("network must not be used"),
+    )
+
+    with pytest.raises(ValueError, match="exact PaperCandidate"):
+        download_corpus((candidate,), root=tmp_path, request_delay=0, retries=0)
+
+
+def test_download_revalidates_candidate_fields_before_network(tmp_path, monkeypatch):
+    candidate = generate_candidates(
+        year_start=24,
+        year_end=24,
+        sessions=("s",),
+        papers=(2,),
+        variants=(2,),
+        types=("qp",),
+    )[0]
+    object.__setattr__(candidate, "session", "../s")
+    monkeypatch.setattr(
+        crawler,
+        "urlopen",
+        lambda *_args, **_kwargs: pytest.fail("network must not be used"),
+    )
+
+    with pytest.raises(ValueError, match="candidate"):
+        download_corpus((candidate,), root=tmp_path, request_delay=0, retries=0)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_status"), [(404, "not_found"), (403, "failed")]
+)
+def test_download_removes_an_invalid_existing_pdf_before_a_network_failure(
+    tmp_path, monkeypatch, status_code, expected_status
+):
+    candidate = generate_candidates(
+        year_start=24,
+        year_end=24,
+        sessions=("s",),
+        papers=(2,),
+        variants=(2,),
+        types=("qp",),
+    )[0]
+    destination = candidate.local_path(tmp_path)
+    destination.parent.mkdir(parents=True)
+    destination.write_bytes(b"not really a PDF")
+
+    def fail_urlopen(request, *, timeout):
+        raise HTTPError(request.full_url, status_code, "failure", {}, None)
+
+    monkeypatch.setattr(crawler, "urlopen", fail_urlopen)
+    summary = download_corpus(
+        (candidate,), root=tmp_path, request_delay=0, retries=0
+    )
+
+    assert summary.results[0].status == expected_status
+    assert not destination.exists()
+
+
+def test_download_never_accepts_a_symlink_as_an_existing_pdf(tmp_path, monkeypatch):
+    candidate = generate_candidates(
+        year_start=24,
+        year_end=24,
+        sessions=("s",),
+        papers=(2,),
+        variants=(2,),
+        types=("qp",),
+    )[0]
+    outside_pdf = tmp_path / "outside.pdf"
+    outside_pdf.write_bytes(PDF_BYTES)
+    destination = candidate.local_path(tmp_path)
+    destination.parent.mkdir(parents=True)
+    destination.symlink_to(outside_pdf)
+
+    def fail_urlopen(request, *, timeout):
+        raise HTTPError(request.full_url, 404, "missing", {}, None)
+
+    monkeypatch.setattr(crawler, "urlopen", fail_urlopen)
+    summary = download_corpus(
+        (candidate,), root=tmp_path, request_delay=0, retries=0
+    )
+
+    assert summary.not_found == 1
+    assert not destination.exists()
+    assert outside_pdf.read_bytes() == PDF_BYTES

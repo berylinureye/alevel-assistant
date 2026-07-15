@@ -6,7 +6,9 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
+from http.client import HTTPException, IncompleteRead
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -22,7 +24,9 @@ from economics.corpus.config import (
     DEFAULT_SESSIONS,
     DEFAULT_TYPES,
     DEFAULT_VARIANTS,
+    PDF_URL_TEMPLATE,
     PaperCandidate,
+    SUBJECT_CODE,
 )
 from economics.corpus.manifest import build_manifest
 
@@ -30,6 +34,9 @@ from economics.corpus.manifest import build_manifest
 _TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 _USER_AGENT = "A-Level-Economics-Corpus/1.0"
 _DEFAULT_MAX_RESPONSE_BYTES = 50 * 1024 * 1024
+_MAX_REQUEST_DELAY = 60.0
+_MAX_RETRY_BACKOFF = 60.0
+_MAX_TIMEOUT = 120.0
 
 
 @dataclass(frozen=True)
@@ -136,13 +143,16 @@ def _hash_bytes(body: bytes) -> str:
 def _read_valid_pdf(response: object, max_response_bytes: int) -> bytes:
     headers = getattr(response, "headers", {})
     content_length = headers.get("Content-Length") if headers is not None else None
-    if content_length:
+    expected_length: int | None = None
+    if content_length is not None:
         try:
-            if int(content_length) > max_response_bytes:
-                raise ValueError("response exceeds maximum PDF size")
-        except ValueError as exc:
-            if str(exc) == "response exceeds maximum PDF size":
-                raise
+            expected_length = int(content_length)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("response has an invalid Content-Length") from exc
+        if expected_length < 0:
+            raise ValueError("response has an invalid Content-Length")
+        if expected_length > max_response_bytes:
+            raise ValueError("response exceeds maximum PDF size")
 
     chunks: list[bytes] = []
     received = 0
@@ -156,6 +166,10 @@ def _read_valid_pdf(response: object, max_response_bytes: int) -> bytes:
             raise ValueError("response exceeds maximum PDF size")
 
     body = b"".join(chunks)
+    if expected_length is not None and received < expected_length:
+        raise IncompleteRead(body, expected_length - received)
+    if expected_length is not None and received > expected_length:
+        raise ValueError("response exceeds its declared Content-Length")
     if not body.startswith(b"%PDF-"):
         raise ValueError("response is not a PDF")
     return body
@@ -169,6 +183,76 @@ def _existing_pdf(path: Path, max_response_bytes: int) -> bytes | None:
     except OSError:
         return None
     return body if body.startswith(b"%PDF-") else None
+
+
+def _candidate_filename(candidate: PaperCandidate) -> str:
+    return (
+        f"{SUBJECT_CODE}_{candidate.session}{candidate.year % 100:02d}_"
+        f"{candidate.file_type}_{candidate.paper}{candidate.variant}.pdf"
+    )
+
+
+def _candidate_url(candidate: PaperCandidate) -> str:
+    return PDF_URL_TEMPLATE.format(filename=_candidate_filename(candidate))
+
+
+def _candidate_path(candidate: PaperCandidate, root: Path) -> Path:
+    return (
+        Path(root)
+        / SUBJECT_CODE
+        / str(candidate.year)
+        / _candidate_filename(candidate)
+    )
+
+
+def _validated_timing(
+    name: str,
+    value: float,
+    *,
+    maximum: float,
+    allow_zero: bool,
+) -> float:
+    if type(value) not in (int, float):
+        raise ValueError(f"{name} must be a finite number")
+    lower_bound_is_valid = value >= 0 if allow_zero else value > 0
+    if (
+        not lower_bound_is_valid
+        or value > maximum
+        or not math.isfinite(value)
+    ):
+        comparator = ">=" if allow_zero else ">"
+        raise ValueError(
+            f"{name} must be a finite number {comparator} 0 "
+            f"and <= {maximum}"
+        )
+    return float(value)
+
+
+def _validated_candidates(
+    candidates: Iterable[PaperCandidate],
+) -> tuple[PaperCandidate, ...]:
+    validated: list[PaperCandidate] = []
+    for candidate in candidates:
+        if type(candidate) is not PaperCandidate:
+            raise ValueError("candidates must be exact PaperCandidate instances")
+        try:
+            rebuilt = PaperCandidate(
+                year=candidate.year,
+                session=candidate.session,
+                paper=candidate.paper,
+                variant=candidate.variant,
+                file_type=candidate.file_type,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid candidate fields") from exc
+        if candidate != rebuilt:
+            raise ValueError("Invalid candidate fields")
+        validated.append(rebuilt)
+
+    result = tuple(validated)
+    if len(set(result)) != len(result):
+        raise ValueError("Duplicate candidate")
+    return result
 
 
 def _atomic_write(path: Path, body: bytes) -> None:
@@ -223,32 +307,56 @@ def download_corpus(
         raise ValueError("max_workers must be between 1 and 8")
     if not isinstance(retries, int) or isinstance(retries, bool) or not 0 <= retries <= 5:
         raise ValueError("retries must be between 0 and 5")
-    if request_delay < 0 or retry_backoff < 0 or not 0 < timeout <= 120:
-        raise ValueError("download timing values are out of range")
+    request_delay = _validated_timing(
+        "request_delay", request_delay, maximum=_MAX_REQUEST_DELAY, allow_zero=True
+    )
+    retry_backoff = _validated_timing(
+        "retry_backoff", retry_backoff, maximum=_MAX_RETRY_BACKOFF, allow_zero=True
+    )
+    timeout = _validated_timing(
+        "timeout", timeout, maximum=_MAX_TIMEOUT, allow_zero=False
+    )
     if not isinstance(max_response_bytes, int) or isinstance(max_response_bytes, bool) or max_response_bytes < 5:
         raise ValueError("max_response_bytes must be at least 5")
 
-    items = tuple(candidates)
-    if any(not isinstance(candidate, PaperCandidate) for candidate in items):
-        raise ValueError("candidates must be PaperCandidate instances")
+    items = _validated_candidates(candidates)
 
     destination_root = Path(root)
     gate = _RequestGate(request_delay)
 
-    def download_one(candidate: PaperCandidate) -> DownloadResult:
-        destination = candidate.local_path(destination_root)
+    def _download_one(candidate: PaperCandidate) -> DownloadResult:
+        destination = _candidate_path(candidate, destination_root)
+        if destination.is_symlink():
+            try:
+                destination.unlink()
+            except OSError as exc:
+                return DownloadResult(
+                    candidate,
+                    "failed",
+                    error=f"cannot remove invalid destination: {type(exc).__name__}",
+                )
         existing = _existing_pdf(destination, max_response_bytes)
         if existing is not None:
             return DownloadResult(candidate, "skipped", destination, _hash_bytes(existing))
+        if destination.is_symlink() or destination.exists():
+            try:
+                destination.unlink()
+            except OSError as exc:
+                return DownloadResult(
+                    candidate,
+                    "failed",
+                    error=f"cannot remove invalid destination: {type(exc).__name__}",
+                )
 
         for attempt in range(retries + 1):
             try:
                 gate.wait()
-                request = Request(candidate.url, headers={"User-Agent": _USER_AGENT})
+                candidate_url = _candidate_url(candidate)
+                request = Request(candidate_url, headers={"User-Agent": _USER_AGENT})
                 with urlopen(request, timeout=timeout) as response:
                     status = getattr(response, "status", 200)
                     if status != 200:
-                        raise HTTPError(candidate.url, status, "unexpected status", {}, None)
+                        raise HTTPError(candidate_url, status, "unexpected status", {}, None)
                     body = _read_valid_pdf(response, max_response_bytes)
                 _atomic_write(destination, body)
                 return DownloadResult(candidate, "downloaded", destination, _hash_bytes(body))
@@ -257,7 +365,7 @@ def download_corpus(
                     return DownloadResult(candidate, "not_found", error="HTTP 404")
                 if exc.code not in _TRANSIENT_HTTP_CODES or attempt >= retries:
                     return DownloadResult(candidate, "failed", error=f"HTTP {exc.code}")
-            except (URLError, TimeoutError, OSError) as exc:
+            except (URLError, TimeoutError, OSError, HTTPException) as exc:
                 if attempt >= retries:
                     return DownloadResult(candidate, "failed", error=type(exc).__name__)
             except ValueError as exc:
@@ -267,6 +375,16 @@ def download_corpus(
                 time.sleep(retry_backoff * (attempt + 1))
 
         return DownloadResult(candidate, "failed", error="retry limit reached")
+
+    def download_one(candidate: PaperCandidate) -> DownloadResult:
+        try:
+            return _download_one(candidate)
+        except Exception as exc:
+            return DownloadResult(
+                candidate,
+                "failed",
+                error=f"unexpected {type(exc).__name__}: {exc}",
+            )
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         results = tuple(executor.map(download_one, items))
@@ -281,7 +399,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--papers", nargs="+", type=int, choices=DEFAULT_PAPERS, default=DEFAULT_PAPERS)
     parser.add_argument("--variants", nargs="+", type=int, choices=DEFAULT_VARIANTS, default=DEFAULT_VARIANTS)
     parser.add_argument("--types", nargs="+", choices=DEFAULT_TYPES, default=DEFAULT_TYPES)
-    parser.add_argument("--root", type=Path, default=DEFAULT_DOWNLOAD_ROOT)
     parser.add_argument("--request-delay", type=float, default=1.0)
     parser.add_argument("--max-workers", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=30.0)
@@ -301,14 +418,14 @@ def main() -> None:
     )
     summary = download_corpus(
         candidates,
-        root=args.root,
+        root=DEFAULT_DOWNLOAD_ROOT,
         request_delay=args.request_delay,
         retries=args.retries,
         timeout=args.timeout,
         max_workers=args.max_workers,
     )
     payload = summary.as_dict()
-    payload["paired_papers"] = len(build_manifest(args.root))
+    payload["paired_papers"] = len(build_manifest(DEFAULT_DOWNLOAD_ROOT))
     print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
 
 

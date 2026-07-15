@@ -49,7 +49,8 @@ def build_manifest(root: Path) -> list[PaperAsset]:
     """Return only complete, valid QP/MS pairs found below ``root``."""
 
     corpus_root = Path(root)
-    grouped: dict[str, dict[str, Path | PaperCode]] = {}
+    grouped: dict[str, dict[str, list[tuple[Path, bool]]]] = {}
+    paper_codes: dict[str, PaperCode] = {}
 
     if not corpus_root.exists():
         return []
@@ -69,26 +70,46 @@ def build_manifest(root: Path) -> list[PaperAsset]:
             paper=int(match.group("paper")),
             variant=int(match.group("variant")),
         )
-        row = grouped.setdefault(code.canonical, {"paper_code": code})
         file_type = match.group("file_type")
-        if file_type in row:
-            log.warning("Ignoring duplicate %s asset for %s: %s", file_type, code.canonical, path)
-            continue
-        row[file_type] = path
+        try:
+            relative = path.relative_to(corpus_root)
+        except ValueError:
+            relative = Path()
+        expected_directory = ("9708", str(code.year))
+        exact_layout = (
+            len(relative.parts) == 3
+            and relative.parts[:2] == expected_directory
+            and relative.name == path.name
+        )
+        if not exact_layout:
+            log.warning("Ignoring non-canonical corpus path: %s", path)
+
+        row = grouped.setdefault(code.canonical, {"qp": [], "ms": []})
+        row[file_type].append((path, exact_layout))
+        paper_codes[code.canonical] = code
 
     manifest: list[PaperAsset] = []
     for canonical in sorted(grouped):
         row = grouped[canonical]
-        qp_path = row.get("qp")
-        ms_path = row.get("ms")
-        if not isinstance(qp_path, Path) or not isinstance(ms_path, Path):
-            missing = "qp" if not isinstance(qp_path, Path) else "ms"
+        qp_assets = row["qp"]
+        ms_assets = row["ms"]
+        directories = {path.parent for path, _exact in qp_assets + ms_assets}
+        if len(qp_assets) > 1 or len(ms_assets) > 1 or len(directories) > 1:
+            log.warning("Excluding ambiguous duplicate group: %s", canonical)
+            continue
+
+        qp_paths = [path for path, exact in qp_assets if exact]
+        ms_paths = [path for path, exact in ms_assets if exact]
+        if len(qp_paths) != 1 or len(ms_paths) != 1:
+            missing = "qp" if not qp_paths else "ms"
             log.warning("Excluding %s from manifest: missing %s", canonical, missing)
             continue
+        qp_path = qp_paths[0]
+        ms_path = ms_paths[0]
 
         manifest.append(
             PaperAsset(
-                paper_code=row["paper_code"],  # type: ignore[arg-type]
+                paper_code=paper_codes[canonical],
                 qp_path=qp_path,
                 ms_path=ms_path,
                 qp_sha256=_sha256(qp_path),
