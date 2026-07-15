@@ -67,3 +67,13 @@ def test_identifier_models_are_immutable():
 
 def test_direct_question_numbers_preserve_subpart_identity():
     assert QuestionNumber("2(a)") != QuestionNumber("2(b)")
+
+
+def test_rejects_non_ascii_digits_in_paper_code():
+    with pytest.raises(ValueError, match="Expected Cambridge paper code"):
+        PaperCode.parse("9708/22/M/J/٢٤")
+
+
+def test_rejects_non_ascii_digits_in_question_number():
+    with pytest.raises(ValueError, match="Invalid question number"):
+        QuestionNumber.parse("2٢(a)")

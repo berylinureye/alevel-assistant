@@ -5,14 +5,14 @@ import re
 
 
 _PAPER_CODE_PATTERN = re.compile(
-    r"^(?P<subject>\d{4})/"
+    r"^(?P<subject>[0-9]{4})/"
     r"(?P<paper>[1-9])(?P<variant>[1-9])/"
     r"(?P<session>M/J|O/N|F/M)/"
-    r"(?P<year>\d{2})$"
+    r"(?P<year>[0-9]{2})$"
 )
 _SESSION_CODES = {"M/J": "s", "O/N": "w", "F/M": "m"}
 _QUESTION_NUMBER_PATTERN = re.compile(
-    r"^(?P<number>[1-9]\d*)(?:\((?P<parenthesised>[a-z])\)|(?P<compact>[a-z]))?$"
+    r"^(?P<number>[1-9][0-9]*)(?:\((?P<parenthesised>[a-z])\)|(?P<compact>[a-z]))?$"
 )
 
 
