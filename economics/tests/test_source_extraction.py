@@ -101,6 +101,31 @@ Discuss another fictional issue. [20]
     assert blocks["2(a)"] != blocks["2(b)"]
 
 
+def test_question_blocks_stop_at_the_bracketed_mark_before_page_boilerplate():
+    text = """2
+(a)
+Explain an invented change. [8]
+(b)
+Assess an invented policy. [12]
+OR
+Section C
+Answer one question.
+3
+(a)
+Explain another invented change. [8]
+(b)
+Assess another invented policy. [12]
+Permission to reproduce third-party material has been sought.
+"""
+
+    blocks = extract_question_blocks(text)
+
+    assert blocks["2(b)"] == "(b)\nAssess an invented policy. [12]"
+    assert blocks["3(b)"] == "(b)\nAssess another invented policy. [12]"
+    assert "OR" not in blocks["2(b)"]
+    assert "Permission to reproduce" not in blocks["3(b)"]
+
+
 def test_economics_mark_scheme_blocks_merge_repeated_pages_without_collision(
     mark_scheme_text,
 ):

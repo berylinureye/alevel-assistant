@@ -10,7 +10,7 @@ from typing import Mapping, Sequence, Union
 import pymupdf
 
 
-PARSER_VERSION = "economics-source-v1"
+PARSER_VERSION = "economics-source-v2"
 
 _FULL_SUBPART_HEADER = re.compile(
     r"^(?P<number>[1-9][0-9]*)\s*\(\s*(?P<part>[a-z])\s*\)\s*$",
@@ -203,11 +203,20 @@ def _parse_pages(pages: PageTexts, *, mark_scheme: bool) -> dict[str, ExtractedB
                     line, page_number
                 )
 
-    return {
-        key: builders[key].build()
-        for key in sorted(builders, key=_question_sort_key)
-        if builders[key].fragments
-    }
+    blocks: dict[str, ExtractedBlock] = {}
+    for key in sorted(builders, key=_question_sort_key):
+        if not builders[key].fragments:
+            continue
+        block = builders[key].build()
+        if not mark_scheme:
+            mark = _MAX_MARK.search(block.text)
+            if mark is not None:
+                block = ExtractedBlock(
+                    text=block.text[: mark.end()].rstrip(),
+                    pages=block.pages,
+                )
+        blocks[key] = block
+    return blocks
 
 
 def _question_sort_key(canonical: str) -> tuple[int, str]:
