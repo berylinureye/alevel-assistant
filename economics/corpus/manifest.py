@@ -7,6 +7,7 @@ import hashlib
 import logging
 from pathlib import Path
 import re
+import stat
 
 from economics.domain.papers import PaperCode
 
@@ -45,6 +46,36 @@ def _is_pdf(path: Path) -> bool:
         return False
 
 
+def _is_real_directory(path: Path) -> bool:
+    """Return true only for an actual directory, never a symlink to one."""
+
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _is_safe_regular_asset(
+    corpus_root: Path,
+    path: Path,
+    relative: Path,
+) -> bool:
+    """Reject symlinks and special files before any asset content is opened."""
+
+    parent = corpus_root
+    if not _is_real_directory(parent):
+        return False
+    for component in relative.parts[:-1]:
+        parent = parent / component
+        if not _is_real_directory(parent):
+            return False
+
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
 def build_manifest(root: Path) -> list[PaperAsset]:
     """Return only complete, valid QP/MS pairs found below ``root``."""
 
@@ -52,15 +83,13 @@ def build_manifest(root: Path) -> list[PaperAsset]:
     grouped: dict[str, dict[str, list[tuple[Path, bool]]]] = {}
     paper_codes: dict[str, PaperCode] = {}
 
-    if not corpus_root.exists():
+    if not _is_real_directory(corpus_root):
+        log.warning("Ignoring unsafe or missing corpus root: %s", corpus_root)
         return []
 
     for path in sorted(corpus_root.rglob("*.pdf")):
         match = _ASSET_PATTERN.fullmatch(path.name)
         if match is None:
-            continue
-        if not _is_pdf(path):
-            log.warning("Ignoring invalid PDF asset: %s", path)
             continue
 
         code = PaperCode(
@@ -84,8 +113,17 @@ def build_manifest(root: Path) -> list[PaperAsset]:
         if not exact_layout:
             log.warning("Ignoring non-canonical corpus path: %s", path)
 
+        safe_pdf = False
+        if exact_layout:
+            if not _is_safe_regular_asset(corpus_root, path, relative):
+                log.warning("Ignoring unsafe non-regular PDF asset: %s", path)
+            elif not _is_pdf(path):
+                log.warning("Ignoring invalid PDF asset: %s", path)
+            else:
+                safe_pdf = True
+
         row = grouped.setdefault(code.canonical, {"qp": [], "ms": []})
-        row[file_type].append((path, exact_layout))
+        row[file_type].append((path, safe_pdf))
         paper_codes[code.canonical] = code
 
     manifest: list[PaperAsset] = []
@@ -106,6 +144,13 @@ def build_manifest(root: Path) -> list[PaperAsset]:
             continue
         qp_path = qp_paths[0]
         ms_path = ms_paths[0]
+        qp_relative = qp_path.relative_to(corpus_root)
+        ms_relative = ms_path.relative_to(corpus_root)
+        if not _is_safe_regular_asset(
+            corpus_root, qp_path, qp_relative
+        ) or not _is_safe_regular_asset(corpus_root, ms_path, ms_relative):
+            log.warning("Excluding unsafe asset group: %s", canonical)
+            continue
 
         manifest.append(
             PaperAsset(

@@ -100,6 +100,67 @@ def test_manifest_excludes_an_entire_ambiguous_duplicate_group(tmp_path, caplog)
     assert "ambiguous" in caplog.text.lower()
 
 
+def _symlink_or_skip(link, target, *, target_is_directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"symlinks are unavailable: {exc}")
+
+
+def test_manifest_rejects_canonical_pdf_symlinks_before_opening_them(tmp_path):
+    corpus_root = tmp_path / "corpus"
+    paper_dir = corpus_root / "9708" / "2024"
+    outside_dir = tmp_path / "outside"
+    paper_dir.mkdir(parents=True)
+    outside_dir.mkdir()
+
+    outside_qp = outside_dir / "qp.pdf"
+    outside_ms = outside_dir / "ms.pdf"
+    outside_qp.write_bytes(PDF_BYTES)
+    outside_ms.write_bytes(PDF_BYTES)
+    _symlink_or_skip(paper_dir / "9708_s24_qp_22.pdf", outside_qp)
+    _symlink_or_skip(paper_dir / "9708_s24_ms_22.pdf", outside_ms)
+
+    assert build_manifest(corpus_root) == []
+
+
+@pytest.mark.parametrize("link_level", ("root", "subject", "year"))
+def test_manifest_rejects_symlinks_in_the_canonical_directory_chain(
+    tmp_path, link_level
+):
+    corpus_root = tmp_path / "corpus"
+    outside_dir = tmp_path / "outside"
+
+    if link_level == "root":
+        real_root = outside_dir / "real-root"
+        paper_dir = real_root / "9708" / "2024"
+        paper_dir.mkdir(parents=True)
+        _symlink_or_skip(corpus_root, real_root, target_is_directory=True)
+    elif link_level == "subject":
+        real_subject = outside_dir / "9708"
+        paper_dir = real_subject / "2024"
+        paper_dir.mkdir(parents=True)
+        corpus_root.mkdir()
+        _symlink_or_skip(
+            corpus_root / "9708", real_subject, target_is_directory=True
+        )
+    else:
+        real_year = outside_dir / "2024"
+        paper_dir = real_year
+        paper_dir.mkdir(parents=True)
+        (corpus_root / "9708").mkdir(parents=True)
+        _symlink_or_skip(
+            corpus_root / "9708" / "2024",
+            real_year,
+            target_is_directory=True,
+        )
+
+    (paper_dir / "9708_s24_qp_22.pdf").write_bytes(PDF_BYTES)
+    (paper_dir / "9708_s24_ms_22.pdf").write_bytes(PDF_BYTES)
+
+    assert build_manifest(corpus_root) == []
+
+
 def test_generate_candidates_uses_strict_deterministic_source_defaults():
     candidates = generate_candidates(year_start=24, year_end=24, sessions=("s",))
 
