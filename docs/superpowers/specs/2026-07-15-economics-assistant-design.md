@@ -61,6 +61,12 @@ Parsing occurs offline and is cached. Runtime parsing is only a fallback for a m
 
 Static, versioned strategy content includes the official positive-marking/best-fit process, reviewed teacher rules, output schema, confidence policy, and a small set of approved boundary examples.
 
+The first pass is score-blind evidence extraction. Scoring preserves the exact
+assessment-objective grouping printed in the resolved mark scheme: current
+8-mark questions use AO1/AO2/AO3 components, while current 12-mark questions
+use a joint AO1+AO2 component plus AO3. The system must not invent a separate
+AO1/AO2 mark split where Cambridge supplies only a combined allocation.
+
 Dynamic runtime context includes the resolved question, the relevant mark-scheme block, an optional matching examiner-report block, and the current student response.
 
 Teacher materials follow an offline publication workflow:

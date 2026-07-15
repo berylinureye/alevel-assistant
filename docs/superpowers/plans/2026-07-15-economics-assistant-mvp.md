@@ -226,6 +226,11 @@ Expected: FAIL because grading contracts and endpoints do not exist.
 
 Pass 1 extracts claims, chains of analysis, contextual application, evaluation, judgement, and diagram references without assigning a score. Pass 2 applies the official and question-specific rubric using best-fit levels. Pass 3 validates evidence, level/mark consistency, provenance, and uncertainty. Use an injected model client so tests remain deterministic.
 
+Preserve the exact scoring components printed in the resolved MS. In the
+approved 2024 sample, 8-mark questions use AO1/AO2/AO3 as 3/3/2, while 12-mark
+questions combine AO1+AO2 out of 8 and AO3 out of 4; never fabricate a separate
+AO1/AO2 split for the latter.
+
 - [ ] **Step 4: Persist immutable run provenance and teacher overrides**
 
 Store paper/source IDs, essay text hash, OCR status, strategy version, prompt version, model version, raw structured outputs, final result, and append-only teacher review records in `economics/data/economics.db`.
