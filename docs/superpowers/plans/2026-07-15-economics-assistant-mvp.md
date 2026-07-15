@@ -316,11 +316,15 @@ Expected: PASS.
 
 Report candidate count, valid PDFs, QP/MS pairs, extraction coverage, verified source packs, missing assets, duplicate full question identifiers, and checksum conflicts.
 
-- [ ] **Step 2: Start the approved 9708 crawl with a bounded year range**
+- [ ] **Step 2: Keep the broad crawl paused and validate the approved sample pair**
 
-Run: `python -m economics.corpus.crawler --year-start 20 --year-end 26 --papers 1 2 3 4 --variants 1 2 3 --types qp ms`
+Do not start the historical crawl until the user explicitly approves it after
+reviewing extraction and grading quality. For the MVP validation, use only the
+already-downloaded `9708_s24_22` QP/MS pair.
 
-Expected: a resumable local download with polite rate limits and a final manifest; missing filenames are recorded, not treated as fatal.
+Expected: exactly one local QP/MS pair is enough to exercise indexing, lookup,
+grading, provenance, and the audit report. The resumable crawler remains ready
+but idle.
 
 - [ ] **Step 3: Run all Economics tests and both frontend builds**
 
