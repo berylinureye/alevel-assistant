@@ -1413,7 +1413,7 @@ def test_cross_field_evidence_claim_and_rubric_feedback_cannot_reconstruct_essay
     assert [call[0] for call in client.calls] == ["evidence", "rubric"]
 
 
-def test_wrapped_cross_field_fragments_cannot_reconstruct_complete_essay():
+def test_arbitrary_double_sided_wrapped_fragments_cannot_reconstruct_essay():
     essay_text = (
         "alpha0001 beta0002 gamma0003 delta0004 epsilon0005 zeta0006 "
         "eta0007 theta0008 iota0009 kappa0010 lambda0011 mu0012"
@@ -1421,7 +1421,7 @@ def test_wrapped_cross_field_fragments_cannot_reconstruct_complete_essay():
     split_at = essay_text.index(" epsilon0005") + 1
     evidence = _evidence().model_copy(
         update={
-            "claims": ("Claim: " + essay_text[:split_at],),
+            "claims": ("PREFIX " + essay_text[:split_at] + " SUFFIX",),
             "student_quotes": ("alpha0001",),
         }
     )
@@ -1434,7 +1434,40 @@ def test_wrapped_cross_field_fragments_cannot_reconstruct_complete_essay():
                 )
                 for judgement in rubric.ao_judgements
             ),
-            "strengths": (essay_text[split_at:] + ": End",),
+            "strengths": ("PREFIX " + essay_text[split_at:] + " SUFFIX",),
+        }
+    )
+    client = FakeStructuredModelClient(
+        {"evidence": evidence, "rubric": rubric, "review": _review()}
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric"]
+
+
+def test_nfkc_combining_sequence_split_across_passes_is_rejected():
+    essay_text = "a" * 9 + "e\u0301" + "b" * 9
+    assert len(essay_text) == MIN_ESSAY_CHARS
+    first, second = essay_text[:10], essay_text[10:]
+    evidence = _evidence().model_copy(
+        update={"claims": (first,), "student_quotes": (first,)}
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": tuple(
+                judgement.model_copy(
+                    update={"student_evidence_quotes": (first,)}
+                )
+                for judgement in rubric.ao_judgements
+            ),
+            "strengths": (second,),
         }
     )
     client = FakeStructuredModelClient(
@@ -1579,7 +1612,7 @@ def test_word_sized_fragments_across_passes_cannot_reconstruct_complete_essay():
 
 
 def test_short_common_output_words_do_not_trigger_when_essay_is_only_partly_covered():
-    essay_text = "high level tax essay conclusion"
+    essay_text = "high level tax essay xylophone"
     evidence = _evidence().model_copy(
         update={
             "claims": ("high", "level"),
@@ -1707,7 +1740,7 @@ def test_shared_privacy_helper_audits_persisted_grade_consistency_issues():
     assert reconstructs_complete_essay(essay_text, persisted_grade) is True
 
 
-def test_model_version_cannot_persist_the_complete_essay():
+def test_wrapped_model_version_cannot_persist_the_complete_essay():
     essay_text = "abcdefghijKLMNOPQRST"
     evidence = _evidence().model_copy(
         update={"student_quotes": (essay_text[:8],)}
@@ -1726,7 +1759,7 @@ def test_model_version_cannot_persist_the_complete_essay():
     client = FakeStructuredModelClient(
         {"evidence": evidence, "rubric": rubric, "review": _review()}
     )
-    client.model_version = essay_text
+    client.model_version = f"PREFIX {essay_text} SUFFIX"
 
     with pytest.raises(GradingModelOutputError, match="complete essay"):
         GradingService(client).grade(
