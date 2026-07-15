@@ -268,6 +268,20 @@ def extract_pdf_pages(path: Path) -> dict[int, str]:
         }
 
 
+def extract_pdf_pages_from_bytes(data: bytes) -> dict[int, str]:
+    """Extract pages from one validated in-memory PDF snapshot."""
+
+    if type(data) is not bytes or not data:
+        raise ValueError("PDF snapshot must be non-empty bytes")
+    with pymupdf.open(stream=data, filetype="pdf") as document:
+        if not document.is_pdf:
+            raise ValueError("Source snapshot is not a PDF")
+        return {
+            page_number: page.get_text("text")
+            for page_number, page in enumerate(document, start=1)
+        }
+
+
 def extract_generic_mark_scheme_text(pages: PageTexts) -> str:
     """Retain generic preamble plus AO/level lines outside that preamble."""
 

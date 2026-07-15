@@ -6,9 +6,11 @@ from contextlib import closing
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 
 from economics.corpus.extract import (
     PARSER_VERSION,
@@ -16,9 +18,10 @@ from economics.corpus.extract import (
     extract_mark_scheme_blocks_by_page,
     extract_mark_scheme_sections,
     extract_max_mark,
-    extract_pdf_pages,
+    extract_pdf_pages_from_bytes,
     extract_question_blocks_by_page,
 )
+from economics.corpus.config import DEFAULT_DOWNLOAD_ROOT
 from economics.corpus.manifest import PaperAsset
 from economics.domain.papers import PaperCode, QuestionNumber
 from economics.domain.sources import QuestionSourcePack
@@ -86,6 +89,8 @@ question_text, max_mark, qp_pages_json, ms_pages_json,
 generic_mark_scheme_text, mark_scheme_text, indicative_content, guidance,
 qp_sha256, ms_sha256, parser_version, confidence, verification_status
 """
+
+_MAX_PDF_BYTES = 50 * 1024 * 1024
 
 
 def _validate_paper_code(paper_code: PaperCode) -> PaperCode:
@@ -175,12 +180,141 @@ def _pack_from_row(row: sqlite3.Row) -> QuestionSourcePack:
     )
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _is_real_directory(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _canonical_asset_layout(
+    asset: PaperAsset,
+    configured_root: Path,
+) -> tuple[Path, Path, Path]:
+    code = _validate_paper_code(asset.paper_code)
+    qp_path = Path(os.path.abspath(os.fspath(asset.qp_path)))
+    ms_path = Path(os.path.abspath(os.fspath(asset.ms_path)))
+    expected_qp_name = (
+        f"{code.subject}_{code.session}{code.year % 100:02d}_"
+        f"qp_{code.paper}{code.variant}.pdf"
+    )
+    expected_ms_name = (
+        f"{code.subject}_{code.session}{code.year % 100:02d}_"
+        f"ms_{code.paper}{code.variant}.pdf"
+    )
+    if qp_path.parent != ms_path.parent:
+        raise ValueError("QP and MS must share one canonical corpus directory")
+    if (
+        qp_path.name != expected_qp_name
+        or ms_path.name != expected_ms_name
+        or qp_path.parent.name != str(code.year)
+        or qp_path.parent.parent.name != code.subject
+    ):
+        raise ValueError("QP/MS paths do not match the canonical corpus layout")
+    corpus_root = qp_path.parents[2]
+    allowed_root = Path(os.path.abspath(os.fspath(configured_root)))
+    if corpus_root != allowed_root:
+        raise ValueError("QP/MS paths are outside the configured canonical corpus root")
+    expected_directory = corpus_root / code.subject / str(code.year)
+    if qp_path.parent != expected_directory:
+        raise ValueError("QP/MS paths do not match the canonical corpus layout")
+    return corpus_root, qp_path, ms_path
+
+
+def _read_nofollow_snapshot(
+    corpus_root: Path,
+    *,
+    year: int,
+    filename: str,
+) -> bytes:
+    """Read one bounded file through canonical no-follow directory handles."""
+
+    subject_path = corpus_root / "9708"
+    year_path = subject_path / str(year)
+    if not all(
+        _is_real_directory(path)
+        for path in (corpus_root, subject_path, year_path)
+    ):
+        raise ValueError("unsafe or symlinked corpus directory")
+    if (
+        not hasattr(os, "O_NOFOLLOW")
+        or not hasattr(os, "O_DIRECTORY")
+        or os.open not in os.supports_dir_fd
+    ):
+        raise RuntimeError("secure no-follow corpus access is unavailable")
+
+    directory_flags = (
+        os.O_RDONLY
+        | os.O_DIRECTORY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    directory_fds: list[int] = []
+    file_fd: int | None = None
+    try:
+        root_fd = os.open(corpus_root, directory_flags)
+        directory_fds.append(root_fd)
+        subject_fd = os.open("9708", directory_flags, dir_fd=root_fd)
+        directory_fds.append(subject_fd)
+        year_fd = os.open(str(year), directory_flags, dir_fd=subject_fd)
+        directory_fds.append(year_fd)
+        file_fd = os.open(filename, file_flags, dir_fd=year_fd)
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            raise ValueError("unsafe non-regular corpus asset")
+        with os.fdopen(file_fd, "rb", closefd=True) as handle:
+            file_fd = None
+            snapshot = handle.read(_MAX_PDF_BYTES + 1)
+    except ValueError:
+        raise
+    except OSError as exc:
+        raise ValueError("unsafe, missing, or symlinked corpus asset") from exc
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        for directory_fd in reversed(directory_fds):
+            os.close(directory_fd)
+
+    if len(snapshot) > _MAX_PDF_BYTES:
+        raise ValueError("corpus PDF exceeds the maximum supported size")
+    if not snapshot.startswith(b"%PDF-"):
+        raise ValueError("corpus asset is not a PDF")
+    return snapshot
+
+
+def _asset_snapshots(
+    asset: PaperAsset,
+    configured_root: Path,
+) -> tuple[bytes, bytes]:
+    corpus_root, qp_path, ms_path = _canonical_asset_layout(
+        asset,
+        configured_root,
+    )
+    qp_snapshot = _read_nofollow_snapshot(
+        corpus_root,
+        year=asset.paper_code.year,
+        filename=qp_path.name,
+    )
+    ms_snapshot = _read_nofollow_snapshot(
+        corpus_root,
+        year=asset.paper_code.year,
+        filename=ms_path.name,
+    )
+    if hashlib.sha256(qp_snapshot).hexdigest() != asset.qp_sha256:
+        raise ValueError("question paper SHA-256 does not match the manifest")
+    if hashlib.sha256(ms_snapshot).hexdigest() != asset.ms_sha256:
+        raise ValueError("mark scheme SHA-256 does not match the manifest")
+    return qp_snapshot, ms_snapshot
+
+
+def _same_reviewed_evidence(
+    existing: QuestionSourcePack,
+    extracted: QuestionSourcePack,
+) -> bool:
+    return replace(existing, verification_status="unverified") == replace(
+        extracted,
+        verification_status="unverified",
+    )
 
 
 def _question_sort_key(question: QuestionNumber) -> tuple[int, str]:
@@ -196,8 +330,14 @@ def _question_sort_key(question: QuestionNumber) -> tuple[int, str]:
 class CorpusRepository:
     """Persist and exactly resolve Economics source packs in one SQLite file."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        corpus_root: Path = DEFAULT_DOWNLOAD_ROOT,
+    ) -> None:
         self.db_path = Path(db_path)
+        self.corpus_root = Path(os.path.abspath(os.fspath(corpus_root)))
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.db_path)) as connection:
             connection.execute(_SCHEMA)
@@ -250,23 +390,22 @@ class CorpusRepository:
         numbers = tuple(QuestionNumber.parse(row[0]) for row in rows)
         return tuple(sorted(numbers, key=_question_sort_key))
 
-    def index_asset(self, asset: PaperAsset) -> tuple[QuestionSourcePack, ...]:
-        """Extract and transactionally replace all complete QP/MS question pairs."""
+    def index_asset(
+        self,
+        asset: PaperAsset,
+        *,
+        replace_existing: bool = False,
+    ) -> tuple[QuestionSourcePack, ...]:
+        """Safely merge extracted QP/MS pairs into the exact paper index."""
 
+        if type(replace_existing) is not bool:
+            raise ValueError("replace_existing must be a boolean")
         if type(asset) is not PaperAsset:
             raise ValueError("asset must be an exact PaperAsset")
         code = _validate_paper_code(asset.paper_code)
-        qp_path = Path(asset.qp_path)
-        ms_path = Path(asset.ms_path)
-        if not qp_path.is_file() or not ms_path.is_file():
-            raise FileNotFoundError("both question paper and mark scheme must exist")
-        if _sha256(qp_path) != asset.qp_sha256:
-            raise ValueError("question paper SHA-256 does not match the manifest")
-        if _sha256(ms_path) != asset.ms_sha256:
-            raise ValueError("mark scheme SHA-256 does not match the manifest")
-
-        qp_pages = extract_pdf_pages(qp_path)
-        ms_pages = extract_pdf_pages(ms_path)
+        qp_snapshot, ms_snapshot = _asset_snapshots(asset, self.corpus_root)
+        qp_pages = extract_pdf_pages_from_bytes(qp_snapshot)
+        ms_pages = extract_pdf_pages_from_bytes(ms_snapshot)
         question_blocks = extract_question_blocks_by_page(qp_pages)
         mark_scheme_blocks = extract_mark_scheme_blocks_by_page(ms_pages)
         generic_text = extract_generic_mark_scheme_text(ms_pages)
@@ -308,12 +447,50 @@ class CorpusRepository:
                 )
             )
 
+        if not packs:
+            raise ValueError(
+                "no complete QP/MS question pairs extracted; index unchanged"
+            )
+
+        persisted: list[QuestionSourcePack] = []
         with closing(sqlite3.connect(self.db_path)) as connection:
+            connection.row_factory = sqlite3.Row
             with connection:
-                connection.execute(
-                    "DELETE FROM economics_question_source_packs "
+                existing_rows = connection.execute(
+                    f"SELECT {_SELECT_COLUMNS} "
+                    "FROM economics_question_source_packs "
                     "WHERE paper_canonical = ?",
                     (code.canonical,),
-                )
-                connection.executemany(_INSERT, map(_pack_values, packs))
-        return tuple(packs)
+                ).fetchall()
+                existing_by_question = {
+                    row["question_canonical"]: _pack_from_row(row)
+                    for row in existing_rows
+                }
+                for pack in packs:
+                    existing = existing_by_question.get(
+                        pack.question_number.canonical
+                    )
+                    stored = pack
+                    if existing is not None and _same_reviewed_evidence(
+                        existing,
+                        pack,
+                    ):
+                        stored = replace(
+                            pack,
+                            verification_status=existing.verification_status,
+                        )
+                    connection.execute(_INSERT, _pack_values(stored))
+                    persisted.append(stored)
+
+                if replace_existing:
+                    question_numbers = tuple(
+                        pack.question_number.canonical for pack in packs
+                    )
+                    placeholders = ",".join("?" for _ in question_numbers)
+                    connection.execute(
+                        "DELETE FROM economics_question_source_packs "
+                        "WHERE paper_canonical = ? "
+                        f"AND question_canonical NOT IN ({placeholders})",
+                        (code.canonical, *question_numbers),
+                    )
+        return tuple(persisted)

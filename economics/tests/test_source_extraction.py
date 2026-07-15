@@ -8,6 +8,7 @@ from pathlib import Path
 import pymupdf
 import pytest
 
+from economics.corpus import repository as repository_module
 from economics.corpus.extract import (
     PARSER_VERSION,
     extract_generic_mark_scheme_text,
@@ -53,12 +54,33 @@ def _source_pack(question: str = "2(a)") -> QuestionSourcePack:
 
 
 def _write_pdf(path: Path, pages: tuple[str, ...]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     document = pymupdf.open()
     for text in pages:
         page = document.new_page()
         page.insert_text((72, 72), text, fontsize=10)
     document.save(path)
     document.close()
+
+
+def _asset_from_pages(
+    root: Path,
+    *,
+    qp_pages: tuple[str, ...],
+    ms_pages: tuple[str, ...],
+) -> PaperAsset:
+    paper_dir = root / "9708" / "2024"
+    qp_path = paper_dir / "9708_s24_qp_22.pdf"
+    ms_path = paper_dir / "9708_s24_ms_22.pdf"
+    _write_pdf(qp_path, qp_pages)
+    _write_pdf(ms_path, ms_pages)
+    return PaperAsset(
+        paper_code=PAPER_CODE,
+        qp_path=qp_path,
+        ms_path=ms_path,
+        qp_sha256=hashlib.sha256(qp_path.read_bytes()).hexdigest(),
+        ms_sha256=hashlib.sha256(ms_path.read_bytes()).hexdigest(),
+    )
 
 
 def test_question_blocks_recognise_split_main_and_subpart_headers():
@@ -199,19 +221,14 @@ def test_repository_round_trips_exact_source_evidence_and_available_numbers(tmp_
 
 
 def test_index_asset_extracts_only_paired_questions_and_persists_provenance(tmp_path):
-    qp_path = tmp_path / "9708_s24_qp_22.pdf"
-    ms_path = tmp_path / "9708_s24_ms_22.pdf"
-    _write_pdf(
-        qp_path,
-        (
+    asset = _asset_from_pages(
+        tmp_path,
+        qp_pages=(
             "2\n(a)\nUsing Table A, explain an invented market change. [8]\n"
             "(b)\nUsing Table B, assess a fictional policy. [12]",
             "3\nDiscuss an unpaired fictional issue. [20]",
         ),
-    )
-    _write_pdf(
-        ms_path,
-        (
+        ms_pages=(
             "Generic marking guidance\nAO1 Knowledge\nAO2 Analysis\n"
             "AO3 Evaluation\nLevel 3 supported judgement\n"
             "2(a)\nIndicative content\nExplain a plausible chain.\nGuidance\n"
@@ -221,14 +238,10 @@ def test_index_asset_extracts_only_paired_questions_and_persists_provenance(tmp_
             "2(a)\nAdditional Guidance\nCredit another valid explanation.",
         ),
     )
-    asset = PaperAsset(
-        paper_code=PAPER_CODE,
-        qp_path=qp_path,
-        ms_path=ms_path,
-        qp_sha256=hashlib.sha256(qp_path.read_bytes()).hexdigest(),
-        ms_sha256=hashlib.sha256(ms_path.read_bytes()).hexdigest(),
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=tmp_path,
     )
-    repository = CorpusRepository(tmp_path / "index.sqlite3")
 
     packs = repository.index_asset(asset)
 
@@ -243,3 +256,241 @@ def test_index_asset_extracts_only_paired_questions_and_persists_provenance(tmp_
     assert "Additional Guidance" in packs[0].mark_scheme_text
     assert "AO1" in packs[0].generic_mark_scheme_text
     assert repository.resolve(PAPER_CODE, QuestionNumber.parse("3")) is None
+
+
+@pytest.mark.parametrize("replace_existing", (False, True))
+def test_empty_reindex_fails_closed_and_preserves_existing(tmp_path, replace_existing):
+    corpus_root = tmp_path / "empty"
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=corpus_root,
+    )
+    existing = _source_pack("2(a)")
+    repository.save(existing)
+    asset = _asset_from_pages(
+        corpus_root,
+        qp_pages=("No parseable question header.",),
+        ms_pages=("No parseable mark-scheme header.",),
+    )
+
+    with pytest.raises(ValueError, match="no complete"):
+        repository.index_asset(asset, replace_existing=replace_existing)
+
+    assert repository.resolve(PAPER_CODE, QuestionNumber.parse("2(a)")) == existing
+
+
+@pytest.mark.parametrize(
+    ("replace_existing", "old_question_remains"),
+    ((False, True), (True, False)),
+)
+def test_partial_reindex_requires_explicit_replace_policy(
+    tmp_path, replace_existing, old_question_remains
+):
+    corpus_root = tmp_path / "partial"
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=corpus_root,
+    )
+    old = replace(
+        _source_pack("2(b)"),
+        question_number=QuestionNumber.parse("2(b)"),
+        question_text="An older reviewed question. [12]",
+        max_mark=12,
+        verification_status="verified",
+    )
+    repository.save(old)
+    asset = _asset_from_pages(
+        corpus_root,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=("2(a)\nIndicative content\nExplain a valid chain.",),
+    )
+
+    repository.index_asset(asset, replace_existing=replace_existing)
+
+    loaded = repository.resolve(PAPER_CODE, QuestionNumber.parse("2(b)"))
+    assert (loaded is not None) is old_question_remains
+    if loaded is not None:
+        assert loaded.verification_status == "verified"
+
+
+@pytest.mark.parametrize("review_status", ("verified", "rejected"))
+def test_identical_reindex_preserves_manual_review_status(tmp_path, review_status):
+    corpus_root = tmp_path / "stable"
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=corpus_root,
+    )
+    asset = _asset_from_pages(
+        corpus_root,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=("2(a)\nIndicative content\nExplain a valid chain.",),
+    )
+    first = repository.index_asset(asset)[0]
+    repository.save(replace(first, verification_status=review_status))
+
+    returned = repository.index_asset(asset)
+
+    assert returned[0].verification_status == review_status
+    loaded = repository.resolve(PAPER_CODE, QuestionNumber.parse("2(a)"))
+    assert loaded is not None
+    assert loaded.verification_status == review_status
+
+
+def test_changed_source_resets_manual_review_status(tmp_path):
+    root = tmp_path / "changed"
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=root,
+    )
+    asset = _asset_from_pages(
+        root,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=("2(a)\nIndicative content\nExplain a valid chain.",),
+    )
+    first = repository.index_asset(asset)[0]
+    repository.save(replace(first, verification_status="verified"))
+    changed_asset = _asset_from_pages(
+        root,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=(
+            "2(a)\nIndicative content\nExplain a valid chain and a counterpoint.",
+        ),
+    )
+
+    returned = repository.index_asset(changed_asset)
+
+    assert returned[0].verification_status == "unverified"
+
+
+def test_changed_parser_evidence_resets_manual_review_status(tmp_path, monkeypatch):
+    root = tmp_path / "parser-change"
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=root,
+    )
+    asset = _asset_from_pages(
+        root,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=("2(a)\nIndicative content\nExplain a valid chain.",),
+    )
+    first = repository.index_asset(asset)[0]
+    repository.save(replace(first, verification_status="verified"))
+    monkeypatch.setattr(repository_module, "PARSER_VERSION", "economics-source-v2")
+
+    returned = repository.index_asset(asset)
+
+    assert returned[0].parser_version == "economics-source-v2"
+    assert returned[0].verification_status == "unverified"
+
+
+def test_reindex_policy_must_be_boolean_and_does_not_mutate(tmp_path):
+    corpus_root = tmp_path / "policy"
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=corpus_root,
+    )
+    existing = _source_pack("2(a)")
+    repository.save(existing)
+    asset = _asset_from_pages(
+        corpus_root,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=("2(a)\nIndicative content\nExplain a valid chain.",),
+    )
+
+    with pytest.raises(ValueError, match="replace_existing"):
+        repository.index_asset(asset, replace_existing="yes")  # type: ignore[arg-type]
+
+    assert repository.resolve(PAPER_CODE, QuestionNumber.parse("2(a)")) == existing
+
+
+def test_index_asset_rejects_noncanonical_external_paths(tmp_path):
+    qp_path = tmp_path / "9708_s24_qp_22.pdf"
+    ms_path = tmp_path / "9708_s24_ms_22.pdf"
+    _write_pdf(qp_path, ("2\n(a)\nExplain an invented change. [8]",))
+    _write_pdf(ms_path, ("2(a)\nIndicative content\nA valid chain.",))
+    asset = PaperAsset(
+        paper_code=PAPER_CODE,
+        qp_path=qp_path,
+        ms_path=ms_path,
+        qp_sha256=hashlib.sha256(qp_path.read_bytes()).hexdigest(),
+        ms_sha256=hashlib.sha256(ms_path.read_bytes()).hexdigest(),
+    )
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=tmp_path / "approved-corpus",
+    )
+
+    with pytest.raises(ValueError, match="canonical"):
+        repository.index_asset(asset)
+
+
+def test_index_asset_rejects_canonical_paths_outside_configured_root(tmp_path):
+    external_root = tmp_path / "external-corpus"
+    asset = _asset_from_pages(
+        external_root,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=("2(a)\nIndicative content\nA valid chain.",),
+    )
+    repository = CorpusRepository(
+        tmp_path / "index.sqlite3",
+        corpus_root=tmp_path / "approved-corpus",
+    )
+
+    with pytest.raises(ValueError, match="configured canonical corpus root"):
+        repository.index_asset(asset)
+
+
+def test_index_asset_rejects_symlinked_asset_before_open(tmp_path):
+    external = tmp_path / "external"
+    external_qp = external / "qp.pdf"
+    external_ms = external / "ms.pdf"
+    _write_pdf(external_qp, ("2\n(a)\nExplain an invented change. [8]",))
+    _write_pdf(external_ms, ("2(a)\nIndicative content\nA valid chain.",))
+    paper_dir = tmp_path / "corpus" / "9708" / "2024"
+    paper_dir.mkdir(parents=True)
+    qp_path = paper_dir / "9708_s24_qp_22.pdf"
+    ms_path = paper_dir / "9708_s24_ms_22.pdf"
+    try:
+        qp_path.symlink_to(external_qp)
+        ms_path.symlink_to(external_ms)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    asset = PaperAsset(
+        paper_code=PAPER_CODE,
+        qp_path=qp_path,
+        ms_path=ms_path,
+        qp_sha256=hashlib.sha256(external_qp.read_bytes()).hexdigest(),
+        ms_sha256=hashlib.sha256(external_ms.read_bytes()).hexdigest(),
+    )
+
+    with pytest.raises(ValueError, match="unsafe|symlink"):
+        CorpusRepository(
+            tmp_path / "index.sqlite3",
+            corpus_root=tmp_path / "corpus",
+        ).index_asset(asset)
+
+
+def test_index_asset_rejects_symlinked_canonical_directory(tmp_path):
+    external_subject = tmp_path / "external-subject"
+    asset = _asset_from_pages(
+        external_subject.parent,
+        qp_pages=("2\n(a)\nExplain an invented change. [8]",),
+        ms_pages=("2(a)\nIndicative content\nA valid chain.",),
+    )
+    real_subject = asset.qp_path.parent.parent
+    link_root = tmp_path / "linked-corpus"
+    link_root.mkdir()
+    linked_subject = link_root / "9708"
+    try:
+        linked_subject.symlink_to(real_subject, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    linked_qp = linked_subject / "2024" / "9708_s24_qp_22.pdf"
+    linked_ms = linked_subject / "2024" / "9708_s24_ms_22.pdf"
+    linked_asset = replace(asset, qp_path=linked_qp, ms_path=linked_ms)
+
+    with pytest.raises(ValueError, match="unsafe|symlink"):
+        CorpusRepository(
+            tmp_path / "index.sqlite3",
+            corpus_root=link_root,
+        ).index_asset(linked_asset)
