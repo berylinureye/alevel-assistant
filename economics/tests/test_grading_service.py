@@ -24,6 +24,7 @@ from economics.grading.prompts import (
     build_review_prompt,
     build_rubric_prompt,
 )
+from economics.grading.privacy import reconstructs_complete_essay
 from economics.grading.service import (
     MAX_ESSAY_CHARS,
     MIN_ESSAY_CHARS,
@@ -1287,6 +1288,454 @@ def test_model_output_rejects_cross_pass_quotes_that_reconstruct_complete_essay(
         )
 
     assert [call[0] for call in client.calls] == ["evidence", "rubric"]
+
+
+def test_shortest_essay_is_protected_from_same_pass_quote_reconstruction():
+    essay_text = "abcdefghijKLMNOPQRST"
+    assert len(essay_text) == MIN_ESSAY_CHARS
+    evidence = _evidence().model_copy(
+        update={"student_quotes": (essay_text[:10], essay_text[10:])}
+    )
+    client = FakeStructuredModelClient(
+        {
+            "evidence": evidence,
+            "rubric": _rubric(),
+            "review": _review(),
+        }
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence"]
+
+
+def test_shortest_essay_cannot_be_reconstructed_from_8_7_5_character_fragments():
+    essay_text = "abcdefghijKLMNOPQRST"
+    evidence = _evidence().model_copy(
+        update={
+            "claims": (
+                essay_text[:8],
+                essay_text[8:15],
+                essay_text[15:],
+            ),
+            "student_quotes": (essay_text[:8],),
+        }
+    )
+    client = FakeStructuredModelClient(
+        {
+            "evidence": evidence,
+            "rubric": _rubric(),
+            "review": _review(),
+        }
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence"]
+
+
+def test_shortest_essay_is_protected_from_cross_pass_quote_reconstruction():
+    essay_text = "abcdefghijKLMNOPQRST"
+    evidence = _evidence().model_copy(
+        update={"student_quotes": (essay_text[:10],)}
+    )
+    rubric = _rubric()
+    judgements = tuple(
+        judgement.model_copy(
+            update={"student_evidence_quotes": (essay_text[10:],)}
+        )
+        for judgement in rubric.ao_judgements
+    )
+    client = FakeStructuredModelClient(
+        {
+            "evidence": evidence,
+            "rubric": rubric.model_copy(update={"ao_judgements": judgements}),
+            "review": _review(),
+        }
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric"]
+
+
+def test_cross_field_evidence_claim_and_rubric_feedback_cannot_reconstruct_essay():
+    essay_text = (
+        "alpha0001 beta0002 gamma0003 delta0004 epsilon0005 zeta0006 "
+        "eta0007 theta0008 iota0009 kappa0010 lambda0011 mu0012"
+    )
+    split_at = essay_text.index(" epsilon0005") + 1
+    evidence = _evidence().model_copy(
+        update={
+            "claims": (essay_text[:split_at],),
+            "student_quotes": ("alpha0001",),
+        }
+    )
+    rubric = _rubric()
+    judgements = tuple(
+        judgement.model_copy(
+            update={"student_evidence_quotes": ("alpha0001",)}
+        )
+        for judgement in rubric.ao_judgements
+    )
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": judgements,
+            "strengths": (essay_text[split_at:],),
+        }
+    )
+    client = FakeStructuredModelClient(
+        {"evidence": evidence, "rubric": rubric, "review": _review()}
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric"]
+
+
+def test_wrapped_cross_field_fragments_cannot_reconstruct_complete_essay():
+    essay_text = (
+        "alpha0001 beta0002 gamma0003 delta0004 epsilon0005 zeta0006 "
+        "eta0007 theta0008 iota0009 kappa0010 lambda0011 mu0012"
+    )
+    split_at = essay_text.index(" epsilon0005") + 1
+    evidence = _evidence().model_copy(
+        update={
+            "claims": ("Claim: " + essay_text[:split_at],),
+            "student_quotes": ("alpha0001",),
+        }
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": tuple(
+                judgement.model_copy(
+                    update={"student_evidence_quotes": ("alpha0001",)}
+                )
+                for judgement in rubric.ao_judgements
+            ),
+            "strengths": (essay_text[split_at:] + ": End",),
+        }
+    )
+    client = FakeStructuredModelClient(
+        {"evidence": evidence, "rubric": rubric, "review": _review()}
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric"]
+
+
+def test_arbitrary_level_fields_cannot_reconstruct_shortest_essay():
+    essay_text = "abcdefghijKLMNOPQRST"
+    evidence = _evidence().model_copy(
+        update={"student_quotes": (essay_text[:8],)}
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": (
+                rubric.ao_judgements[0].model_copy(
+                    update={
+                        "level": essay_text[:10],
+                        "student_evidence_quotes": (essay_text[:8],),
+                    }
+                ),
+                rubric.ao_judgements[1].model_copy(
+                    update={
+                        "level": essay_text[10:],
+                        "student_evidence_quotes": (essay_text[:8],),
+                    }
+                ),
+            )
+        }
+    )
+    client = FakeStructuredModelClient(
+        {"evidence": evidence, "rubric": rubric, "review": _review()}
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric"]
+
+
+def test_review_pass_audits_reconstruction_across_all_prior_output_strings():
+    words = (
+        "alpha0001",
+        "beta0002",
+        "gamma0003",
+        "delta0004",
+        "epsilon0005",
+        "zeta0006",
+        "eta0007",
+        "theta0008",
+        "iota0009",
+        "kappa0010",
+        "lambda0011",
+        "mu0012",
+    )
+    first = " ".join(words[:4]) + " "
+    second = " ".join(words[4:8]) + " "
+    third = " ".join(words[8:])
+    essay_text = first + second + third
+    evidence = _evidence().model_copy(
+        update={"claims": (first,), "student_quotes": (words[0],)}
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": tuple(
+                judgement.model_copy(
+                    update={"student_evidence_quotes": (words[0],)}
+                )
+                for judgement in rubric.ao_judgements
+            ),
+            "strengths": (second,),
+        }
+    )
+    review = ReviewOutput(
+        is_consistent=False,
+        issues=(third,),
+        confidence="high",
+    )
+    client = FakeStructuredModelClient(
+        {"evidence": evidence, "rubric": rubric, "review": review}
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric", "review"]
+
+
+def test_word_sized_fragments_across_passes_cannot_reconstruct_complete_essay():
+    essay_text = "alpha beta gamma delta epsilon"
+    evidence = _evidence().model_copy(
+        update={"claims": ("alpha", "beta"), "student_quotes": ("alpha beta",)}
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": tuple(
+                judgement.model_copy(
+                    update={"student_evidence_quotes": ("alpha beta",)}
+                )
+                for judgement in rubric.ao_judgements
+            ),
+            "strengths": ("gamma", "delta"),
+        }
+    )
+    review = ReviewOutput(
+        is_consistent=False,
+        issues=("epsilon",),
+        confidence="high",
+    )
+    client = FakeStructuredModelClient(
+        {"evidence": evidence, "rubric": rubric, "review": review}
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric", "review"]
+
+
+def test_short_common_output_words_do_not_trigger_when_essay_is_only_partly_covered():
+    essay_text = "high level tax essay conclusion"
+    evidence = _evidence().model_copy(
+        update={
+            "claims": ("high", "level"),
+            "student_quotes": ("tax essay",),
+        }
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": tuple(
+                judgement.model_copy(
+                    update={"student_evidence_quotes": ("tax essay",)}
+                )
+                for judgement in rubric.ao_judgements
+            )
+        }
+    )
+    outputs = {"evidence": evidence, "rubric": rubric, "review": _review()}
+
+    grade, client = _grade(outputs=outputs, essay_text=essay_text)
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric", "review"]
+    assert grade.needs_review is False
+
+
+def test_structural_labels_do_not_create_common_word_reconstruction_false_positive():
+    essay_text = "high l3 tax essay now"
+    evidence = _evidence().model_copy(
+        update={
+            "claims": (),
+            "analysis_chains": (),
+            "contextual_application": (),
+            "evaluation": (),
+            "judgement": (),
+            "student_quotes": ("tax essay now",),
+        }
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": tuple(
+                judgement.model_copy(
+                    update={"student_evidence_quotes": ("tax essay now",)}
+                )
+                for judgement in rubric.ao_judgements
+            )
+        }
+    )
+
+    grade, client = _grade(
+        outputs={"evidence": evidence, "rubric": rubric, "review": _review()},
+        essay_text=essay_text,
+    )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric", "review"]
+    assert grade.needs_review is False
+
+
+def test_one_repeated_excerpt_does_not_expand_to_every_essay_occurrence():
+    essay_text = "tax tax tax tax tax tax"
+    evidence = _evidence().model_copy(
+        update={
+            "claims": (),
+            "analysis_chains": (),
+            "contextual_application": (),
+            "evaluation": (),
+            "judgement": (),
+            "student_quotes": ("tax tax tax",),
+        }
+    )
+
+    assert reconstructs_complete_essay(essay_text, evidence) is False
+
+
+def test_maximum_length_repeated_text_is_a_bounded_privacy_check():
+    essay_text = "a" * (MAX_ESSAY_CHARS - 1) + "b"
+    repeated = ("a",) * 20
+    evidence = EvidenceOutput(
+        claims=repeated,
+        analysis_chains=repeated,
+        contextual_application=repeated,
+        evaluation=repeated,
+        judgement=repeated,
+        diagram_references=repeated,
+        student_quotes=("a" * 8,),
+    )
+
+    assert reconstructs_complete_essay(essay_text, evidence) is False
+
+
+def test_shared_privacy_helper_audits_persisted_grade_consistency_issues():
+    essay_text = "alpha beta gamma delta"
+    base_grade, _ = _grade()
+    evidence = _evidence().model_copy(
+        update={
+            "claims": (),
+            "analysis_chains": (),
+            "contextual_application": (),
+            "evaluation": (),
+            "judgement": (),
+            "student_quotes": ("alpha beta",),
+        }
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": tuple(
+                judgement.model_copy(
+                    update={"student_evidence_quotes": ("alpha beta",)}
+                )
+                for judgement in rubric.ao_judgements
+            ),
+            "strengths": ("gamma",),
+        }
+    )
+    persisted_grade = base_grade.model_copy(
+        update={
+            "evidence": evidence,
+            "rubric": rubric,
+            "review": _review(),
+            "consistency_issues": ("delta",),
+        }
+    )
+
+    assert reconstructs_complete_essay(essay_text, persisted_grade) is True
+
+
+def test_model_version_cannot_persist_the_complete_essay():
+    essay_text = "abcdefghijKLMNOPQRST"
+    evidence = _evidence().model_copy(
+        update={"student_quotes": (essay_text[:8],)}
+    )
+    rubric = _rubric()
+    rubric = rubric.model_copy(
+        update={
+            "ao_judgements": tuple(
+                judgement.model_copy(
+                    update={"student_evidence_quotes": (essay_text[:8],)}
+                )
+                for judgement in rubric.ao_judgements
+            )
+        }
+    )
+    client = FakeStructuredModelClient(
+        {"evidence": evidence, "rubric": rubric, "review": _review()}
+    )
+    client.model_version = essay_text
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence", "rubric", "review"]
 
 
 @pytest.mark.parametrize(

@@ -10,7 +10,6 @@ from itertools import product
 import json
 import re
 from typing import TypeVar
-import unicodedata
 
 from pydantic import ValidationError
 
@@ -31,12 +30,12 @@ from .prompts import (
     build_review_prompt,
     build_rubric_prompt,
 )
+from .privacy import normalise_private_text, reconstructs_complete_essay
 
 
 MIN_ESSAY_CHARS = 20
 MAX_ESSAY_CHARS = 50_000
 MIN_SOURCE_CONFIDENCE_WITHOUT_CONFIRMATION = 0.8
-MIN_COMPLETE_ESSAY_AUDIT_CHARS = 100
 MIN_RUBRIC_EXCERPT_CHARS = 8
 MIN_RUBRIC_EXCERPT_ALNUM = 3
 
@@ -140,11 +139,6 @@ def _reference_target(reference: str) -> tuple[str, str] | None:
     return field_name, excerpt
 
 
-def _normalise_private_text(value: str) -> str:
-    normalised = unicodedata.normalize("NFKC", value).casefold()
-    return re.sub(r"\s+", "", normalised)
-
-
 def _iter_output_strings(value: object) -> Iterator[str]:
     if isinstance(value, str):
         yield value
@@ -161,60 +155,22 @@ def _reject_complete_essay_in_output(
     essay_text: str,
     output: StrictStructuredModel,
 ) -> None:
-    essay = _normalise_private_text(essay_text)
+    essay = normalise_private_text(essay_text)
     for value in _iter_output_strings(output.model_dump(mode="python")):
-        if essay in _normalise_private_text(value):
+        if essay in normalise_private_text(value):
             raise GradingModelOutputError(
                 f"{stage} model output exposes the complete essay in an output field"
             )
 
 
-def _quotes_reconstruct_complete_essay(
-    essay_text: str,
-    quotes: tuple[str, ...],
-) -> bool:
-    essay = _normalise_private_text(essay_text)
-    if len(essay) < MIN_COMPLETE_ESSAY_AUDIT_CHARS:
-        return False
-
-    coverage = bytearray(len(essay))
-    for quote in quotes:
-        normalised_quote = _normalise_private_text(quote)
-        if not normalised_quote:
-            continue
-        search_start = 0
-        merged_start: int | None = None
-        merged_end = 0
-        while True:
-            index = essay.find(normalised_quote, search_start)
-            if index < 0:
-                break
-            end = index + len(normalised_quote)
-            if merged_start is None:
-                merged_start, merged_end = index, end
-            elif index <= merged_end:
-                merged_end = max(merged_end, end)
-            else:
-                coverage[merged_start:merged_end] = b"\x01" * (
-                    merged_end - merged_start
-                )
-                merged_start, merged_end = index, end
-            search_start = index + 1
-        if merged_start is not None:
-            coverage[merged_start:merged_end] = b"\x01" * (
-                merged_end - merged_start
-            )
-    return all(coverage)
-
-
 def _reject_complete_essay_reconstruction(
     stage: str,
     essay_text: str,
-    quotes: tuple[str, ...],
+    *outputs: StrictStructuredModel,
 ) -> None:
-    if _quotes_reconstruct_complete_essay(essay_text, quotes):
+    if reconstructs_complete_essay(essay_text, *outputs):
         raise GradingModelOutputError(
-            f"{stage} model output exposes the complete essay through student quotes"
+            f"{stage} model output reconstructs the complete essay across output fields"
         )
 
 
@@ -377,7 +333,7 @@ class GradingService:
         _reject_complete_essay_reconstruction(
             "evidence",
             essay_text,
-            evidence.student_quotes,
+            evidence,
         )
         rubric = _validate_model_output(
             "rubric",
@@ -389,15 +345,11 @@ class GradingService:
             ),
         )
         _reject_complete_essay_in_output("rubric", essay_text, rubric)
-        rubric_quotes = tuple(
-            quote
-            for judgement in rubric.ao_judgements
-            for quote in judgement.student_evidence_quotes
-        )
         _reject_complete_essay_reconstruction(
             "rubric",
             essay_text,
-            evidence.student_quotes + rubric_quotes,
+            evidence,
+            rubric,
         )
         review = _validate_model_output(
             "review",
@@ -415,6 +367,13 @@ class GradingService:
             ),
         )
         _reject_complete_essay_in_output("review", essay_text, review)
+        _reject_complete_essay_reconstruction(
+            "review",
+            essay_text,
+            evidence,
+            rubric,
+            review,
+        )
 
         issues = self._consistency_issues(pack, essay_text, evidence, rubric, review)
         if source_requires_review:
@@ -446,7 +405,7 @@ class GradingService:
             model_version=model_version,
             essay_sha256=hashlib.sha256(essay_text.encode("utf-8")).hexdigest(),
         )
-        return EssayGrade(
+        grade = EssayGrade(
             evidence=evidence,
             rubric=rubric,
             review=review,
@@ -458,6 +417,8 @@ class GradingService:
             consistency_issues=final_issues,
             provenance=provenance,
         )
+        _reject_complete_essay_reconstruction("grade", essay_text, grade)
+        return grade
 
     def _validate_inputs(
         self,
