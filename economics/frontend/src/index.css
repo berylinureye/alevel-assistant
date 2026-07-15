@@ -1,0 +1,319 @@
+@import "tailwindcss";
+
+:root {
+  color: #0f172a;
+  background: #f8fafc;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  --economics-accent: #4338ca;
+  --economics-accent-dark: #3730a3;
+  --economics-focus: #818cf8;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  background: #f8fafc;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button,
+summary,
+label,
+input,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--economics-focus) 55%, transparent);
+  outline-offset: 2px;
+}
+
+::selection {
+  color: #0f172a;
+  background: #c7d2fe;
+}
+
+.app-shell {
+  background-color: #f8fafc;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.brand-mark {
+  @apply flex h-9 w-9 items-center justify-center rounded-lg bg-slate-950 text-sm font-semibold text-white shadow-sm;
+  box-shadow: inset 0 -3px 0 var(--economics-accent);
+}
+
+.workspace-grid {
+  @apply grid items-start gap-6;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.panel-card,
+.result-card {
+  @apply overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm;
+}
+
+.panel-heading {
+  @apply flex items-start gap-3 bg-slate-50/80 px-4 py-4 sm:px-5;
+}
+
+.step-number {
+  @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-slate-950 text-xs font-semibold tabular-nums text-white;
+  box-shadow: inset 0 -2px 0 var(--economics-accent);
+}
+
+.eyebrow {
+  @apply text-xs font-semibold uppercase tracking-widest text-slate-500;
+}
+
+.section-title {
+  @apply mt-1 text-lg font-semibold tracking-tight text-slate-950;
+}
+
+.section-copy {
+  @apply mt-1 text-xs leading-5 text-slate-500;
+}
+
+.form-label {
+  @apply mb-1.5 block text-xs font-semibold text-slate-700;
+}
+
+.field-caption {
+  @apply text-xs font-semibold uppercase tracking-wide text-slate-500;
+}
+
+.text-input,
+.essay-textarea,
+.review-textarea {
+  @apply w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-950 shadow-sm transition placeholder:text-slate-400 hover:border-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500;
+}
+
+.text-input {
+  @apply h-11;
+}
+
+.essay-textarea,
+.review-textarea {
+  @apply resize-y py-3 leading-6;
+}
+
+.essay-textarea {
+  min-height: 20rem;
+}
+
+.input-hint {
+  @apply mt-1.5 text-xs leading-5 text-slate-400;
+}
+
+.primary-button,
+.secondary-button {
+  @apply inline-flex min-h-11 items-center justify-center rounded-lg px-4 text-sm font-semibold transition focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-45;
+}
+
+.primary-button {
+  @apply bg-indigo-700 text-white shadow-sm hover:bg-indigo-800 active:bg-indigo-900;
+}
+
+.secondary-button {
+  @apply border border-slate-300 bg-slate-950 text-white shadow-sm hover:bg-black;
+}
+
+.coming-soon-button {
+  @apply flex min-h-11 w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 text-sm font-medium text-slate-500;
+}
+
+.coming-soon-tag {
+  @apply rounded bg-white px-1.5 py-0.5 text-xs text-slate-400 ring-1 ring-slate-200;
+}
+
+.empty-state,
+.loading-state {
+  @apply flex min-h-20 items-center gap-3 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-4 py-3 text-sm;
+}
+
+.empty-state-mark {
+  @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-indigo-600;
+}
+
+.loading-line {
+  @apply block h-8 w-1 shrink-0 overflow-hidden rounded-full bg-slate-200;
+  background-image: linear-gradient(to bottom, transparent, var(--economics-accent), transparent);
+  background-size: 100% 200%;
+  animation: scan-line 1.2s ease-in-out infinite;
+}
+
+.source-preview {
+  @apply overflow-hidden rounded-lg border border-slate-200 bg-white;
+  box-shadow: inset 3px 0 0 var(--economics-accent);
+}
+
+.status-pill {
+  @apply inline-flex min-h-6 items-center rounded-md border px-2.5 py-1 text-xs font-semibold;
+}
+
+.status-pill-verified {
+  @apply border-emerald-200 bg-emerald-50 text-emerald-800;
+}
+
+.status-pill-warning {
+  @apply border-amber-200 bg-amber-50 text-amber-900;
+}
+
+.status-pill-neutral {
+  @apply border-slate-200 bg-white text-slate-600;
+}
+
+.provenance-cell {
+  @apply rounded-md border border-slate-200 bg-slate-50 px-3 py-2;
+}
+
+.provenance-cell dt {
+  @apply text-xs text-slate-500;
+}
+
+.provenance-cell dd {
+  @apply mt-1 break-all text-xs font-semibold text-slate-800;
+}
+
+.source-details {
+  @apply rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5;
+}
+
+.source-details summary {
+  @apply cursor-pointer select-none text-xs font-semibold text-slate-700 marker:text-indigo-500;
+}
+
+.confirmation-check {
+  @apply flex cursor-pointer items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm leading-6 text-amber-950 transition hover:border-amber-400;
+}
+
+.confirmation-check strong,
+.confirmation-check small {
+  @apply block;
+}
+
+.confirmation-check small {
+  @apply mt-1 text-xs leading-5 text-amber-800;
+}
+
+.workflow-rail {
+  @apply grid grid-cols-2 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm sm:grid-cols-4;
+}
+
+.workflow-rail li {
+  @apply flex items-center gap-2 border-b border-r border-slate-100 px-3 py-3 last:border-r-0 sm:border-b-0;
+}
+
+.workflow-rail li > span {
+  @apply text-xs font-semibold tabular-nums text-indigo-600;
+}
+
+.workflow-rail p {
+  @apply text-xs font-semibold text-slate-800;
+}
+
+.workflow-rail small {
+  @apply text-xs text-slate-400;
+}
+
+.ao-card {
+  @apply rounded-lg border border-slate-200 bg-white p-4;
+  box-shadow: inset 0 2px 0 #e0e7ff;
+}
+
+.evidence-quote {
+  @apply border-l-2 border-indigo-300 bg-indigo-50/60 px-3 py-2 text-xs italic leading-5 text-slate-700;
+}
+
+.score-panel {
+  @apply grid items-center gap-4 rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-5;
+}
+
+.feedback-column {
+  @apply rounded-lg border border-slate-200 bg-slate-50/70 p-4;
+}
+
+.feedback-column h3 {
+  @apply text-sm font-semibold text-slate-900;
+}
+
+.feedback-column ul {
+  @apply mt-2 space-y-2 text-sm leading-6 text-slate-700;
+}
+
+.feedback-column li {
+  @apply relative pl-4;
+}
+
+.feedback-column li::before {
+  content: "";
+  @apply absolute left-0 top-2.5 h-1.5 w-1.5 rounded-full bg-indigo-500;
+}
+
+.feedback-column p {
+  @apply mt-2 text-xs leading-5 text-slate-500;
+}
+
+.teacher-review-card {
+  @apply rounded-xl border border-emerald-200 bg-emerald-50/80 p-5 shadow-sm;
+}
+
+.view-enter {
+  animation: view-enter 240ms ease-out;
+}
+
+@keyframes scan-line {
+  from { background-position: 0 -100%; }
+  to { background-position: 0 100%; }
+}
+
+@keyframes view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (min-width: 1024px) {
+  .workspace-grid {
+    grid-template-columns: minmax(0, 0.95fr) minmax(26rem, 1.05fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

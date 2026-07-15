@@ -1,0 +1,87 @@
+export type VerificationStatus = 'verified' | 'unverified' | 'rejected'
+
+export interface SourceProvenance {
+  qpSha256?: string
+  msSha256?: string
+  parserVersion?: string
+  [key: string]: unknown
+}
+
+export interface ResolvedSource {
+  paperCode: string
+  paperCanonical: string
+  questionNumber: string
+  questionText: string
+  maxMark: number | null
+  genericMarkSchemeText: string
+  markSchemeText: string
+  indicativeContent: string
+  guidance: string
+  qpPages: number[]
+  msPages: number[]
+  extractionConfidence: number
+  verificationStatus: VerificationStatus
+  requiresConfirmation: boolean
+  provenance: SourceProvenance
+}
+
+export interface MarkingRunRequest {
+  paperCode: string
+  questionNumber: string
+  essayText: string
+  strategyVersion: string
+  sourceConfirmation: boolean
+  ocrStatus: 'not_applicable'
+}
+
+export interface AoJudgement {
+  ao: 'AO1' | 'AO2' | 'AO3' | 'AO1+AO2'
+  mark?: number
+  maxMark?: number
+  level?: string
+  rationale: string
+  studentEvidenceQuotes: string[]
+  rubricReferences: string[]
+}
+
+export type GradeConfidence = 'high' | 'medium' | 'low'
+
+export interface ModelReview {
+  isConsistent: boolean
+  issues: string[]
+  confidence: GradeConfidence
+}
+
+export interface MarkingRun {
+  runId: string
+  createdAt: string
+  paperCode: string
+  paperCanonical: string
+  questionNumber: string
+  awardedMark: number
+  maxMark: number
+  overallLevel: string
+  needsReview: boolean
+  confidence: GradeConfidence
+  aoJudgements: AoJudgement[]
+  strengths: string[]
+  limitingFactors: string[]
+  improvementActions: string[]
+  evidence: Record<string, unknown>
+  modelReview: ModelReview
+  consistencyIssues: string[]
+  provenance: Record<string, unknown>
+  teacherReviews: TeacherReviewRecord[]
+}
+
+export interface TeacherReviewRequest {
+  teacherMark: number
+  reason: string
+}
+
+export interface TeacherReviewRecord extends TeacherReviewRequest {
+  reviewId: string
+  runId: string
+  sequence: number
+  createdAt: string
+}
