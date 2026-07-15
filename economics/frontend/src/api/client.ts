@@ -91,7 +91,11 @@ function positiveIntegerArray(value: unknown): number[] | undefined {
       (item): item is number => typeof item === 'number' && Number.isInteger(item) && item > 0,
     )
   ) return undefined
-  return [...value]
+  const pages = [...value]
+  if (pages.some((page, index) => index > 0 && page <= pages[index - 1])) {
+    return undefined
+  }
+  return pages
 }
 
 function provenancePagesWithOptionalAlias(
@@ -266,6 +270,7 @@ function normaliseResolvedSource(
   const qpSha256 = sha256Digest(provenance?.qpSha256)
   const msSha256 = sha256Digest(provenance?.msSha256)
   const parserVersion = nonEmptyString(provenance?.parserVersion)
+  const sourceFingerprint = sha256Digest(provenance?.sourceFingerprint)
   const provenanceConfidence = sourceConfidence(provenance?.confidence)
   const provenanceStatus = verificationStatus(provenance?.verificationStatus)
   const requiresConfirmationValue = firstBoolean(payload.requiresConfirmation)
@@ -282,6 +287,7 @@ function normaliseResolvedSource(
     !qpSha256 ||
     !msSha256 ||
     !parserVersion ||
+    !sourceFingerprint ||
     provenanceConfidence === undefined ||
     provenanceStatus === undefined ||
     requiresConfirmationValue === undefined ||
@@ -337,7 +343,7 @@ function normaliseResolvedSource(
       status: 200,
     })
   }
-  if (status === 'rejected') {
+  if (status === 'rejected' || provenanceStatus === 'rejected') {
     throw new ApiError({
       code: 'invalid_response',
       message: '题源响应标记为已拒绝，不能用于批改。',
@@ -371,45 +377,61 @@ function normaliseResolvedSource(
       questionNumber: identity.questionNumber,
       qpSha256,
       msSha256,
+      questionPaperPages: qpPages,
+      markSchemePages: msPages,
       parserVersion,
       confidence: provenanceConfidence,
       verificationStatus: provenanceStatus,
+      sourceFingerprint,
     },
   }
 }
 
 function asAoName(value: unknown): AoJudgement['ao'] | undefined {
-  const normalised = typeof value === 'string' ? value.toUpperCase().replace(/\s/g, '') : ''
   if (
-    normalised === 'AO1' ||
-    normalised === 'AO2' ||
-    normalised === 'AO3' ||
-    normalised === 'AO1+AO2'
+    value === 'AO1' ||
+    value === 'AO2' ||
+    value === 'AO3' ||
+    value === 'AO1+AO2'
   ) {
-    return normalised
+    return value
   }
   return undefined
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : undefined
+}
+
+function stringArray(
+  value: unknown,
+  { allowEmpty }: { allowEmpty: boolean },
+): string[] | undefined {
+  if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) return undefined
+  return value.every(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0,
+  ) ? [...value] : undefined
 }
 
 function normaliseAoJudgement(value: unknown): AoJudgement | undefined {
   if (!isRecord(value)) return undefined
   const ao = asAoName(value.ao)
-  const mark = firstNumber(value.mark)
-  const maxMark = firstNumber(value.maxMark)
-  const level = firstString(value.level)
-  const rationale = firstString(value.rationale)
-  const studentEvidenceQuotes = value.studentEvidenceQuotes
-  const rubricReferences = value.rubricReferences
+  const mark = nonNegativeInteger(value.mark)
+  const maxMark = positiveInteger(value.maxMark)
+  const level = nonEmptyString(value.level)
+  const rationale = nonEmptyString(value.rationale)
+  const studentEvidenceQuotes = stringArray(value.studentEvidenceQuotes, { allowEmpty: false })
+  const rubricReferences = stringArray(value.rubricReferences, { allowEmpty: false })
   if (
     !ao ||
     mark === undefined ||
     maxMark === undefined ||
     level === undefined ||
     rationale === undefined ||
-    !Array.isArray(studentEvidenceQuotes) ||
-    !studentEvidenceQuotes.every((item) => typeof item === 'string') ||
-    !Array.isArray(rubricReferences) ||
-    !rubricReferences.every((item) => typeof item === 'string')
+    !studentEvidenceQuotes ||
+    !rubricReferences
   ) return undefined
   return {
     ao,
@@ -423,7 +445,7 @@ function normaliseAoJudgement(value: unknown): AoJudgement | undefined {
 }
 
 function normaliseAoJudgements(value: unknown): AoJudgement[] | undefined {
-  if (!Array.isArray(value)) return undefined
+  if (!Array.isArray(value) || value.length < 2 || value.length > 3) return undefined
   const judgements = value.map(normaliseAoJudgement)
   return judgements.every((item): item is AoJudgement => item !== undefined)
     ? judgements
@@ -438,40 +460,85 @@ function normaliseModelReview(value: unknown): MarkingRun['modelReview'] | undef
   if (!isRecord(value)) return undefined
   const isConsistent = firstBoolean(value.isConsistent)
   const confidence = gradeConfidence(value.confidence)
-  const issues = value.issues
+  const issues = stringArray(value.issues, { allowEmpty: true })
   if (
     isConsistent === undefined ||
     confidence === undefined ||
-    !Array.isArray(issues) ||
-    !issues.every((item) => typeof item === 'string')
+    !issues
   ) return undefined
   return { isConsistent, confidence, issues }
 }
 
-function normaliseMarkingRun(payload: JsonRecord, identity: RequestIdentity): MarkingRun {
+function normaliseEvidence(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined
+  const fields = [
+    'claims',
+    'analysisChains',
+    'contextualApplication',
+    'evaluation',
+    'judgement',
+    'diagramReferences',
+  ] as const
+  if (fields.some((field) => !stringArray(value[field], { allowEmpty: true }))) {
+    return undefined
+  }
+  if (!stringArray(value.studentQuotes, { allowEmpty: false })) return undefined
+  return value
+}
+
+function hasExpectedAoAllocation(judgements: AoJudgement[], maxMark: number): boolean {
+  const expected = maxMark === 8
+    ? new Map<AoJudgement['ao'], number>([['AO1', 3], ['AO2', 3], ['AO3', 2]])
+    : maxMark === 12
+      ? new Map<AoJudgement['ao'], number>([['AO1+AO2', 8], ['AO3', 4]])
+      : undefined
+  if (!expected || judgements.length !== expected.size) return false
+  const actual = new Map(judgements.map(({ ao, maxMark: maximum }) => [ao, maximum]))
+  return actual.size === judgements.length &&
+    [...expected].every(([ao, maximum]) => actual.get(ao) === maximum)
+}
+
+function hasCompleteAoCoverage(judgements: AoJudgement[]): boolean {
+  const components = judgements.flatMap(({ ao }) =>
+    ao === 'AO1+AO2' ? ['AO1', 'AO2'] : [ao],
+  )
+  return components.length === 3 &&
+    new Set(components).size === 3 &&
+    components.includes('AO1') &&
+    components.includes('AO2') &&
+    components.includes('AO3')
+}
+
+function normaliseMarkingRun(
+  payload: JsonRecord,
+  request: MarkingRunRequest,
+  expectedEssaySha256: string,
+): MarkingRun {
+  const identity = normaliseRequestIdentity(request.paperCode, request.questionNumber)
   const runId = firstString(payload.runId)
   const createdAt = firstString(payload.createdAt)
   const paperCode = firstString(payload.paperCode)
   const paperCanonical = firstString(payload.paperCanonical)
   const questionNumber = firstString(payload.questionNumber)
-  const awardedMark = firstNumber(payload.awardedMark)
-  const maxMark = firstNumber(payload.maxMark)
-  const overallLevel = firstString(payload.overallLevel)
+  const awardedMark = nonNegativeInteger(payload.awardedMark)
+  const maxMark = positiveInteger(payload.maxMark)
+  const overallLevel = nonEmptyString(payload.overallLevel)
   const needsReview = firstBoolean(payload.needsReview)
   const confidence = gradeConfidence(payload.confidence)
   const aoJudgements = normaliseAoJudgements(payload.aoJudgements)
-  const strengths = payload.strengths
-  const limitingFactors = payload.limitingFactors
-  const improvementActions = payload.improvementActions
-  const evidence = payload.evidence
+  const strengths = stringArray(payload.strengths, { allowEmpty: false })
+  const limitingFactors = stringArray(payload.limitingFactors, { allowEmpty: false })
+  const improvementActions = stringArray(payload.improvementActions, { allowEmpty: false })
+  const evidence = normaliseEvidence(payload.evidence)
   const modelReview = normaliseModelReview(payload.modelReview)
-  const consistencyIssues = payload.consistencyIssues
+  const consistencyIssues = stringArray(payload.consistencyIssues, { allowEmpty: true })
   const provenance = recordAt(payload, 'provenance')
   const provenancePaperCanonical = nonEmptyString(provenance?.paperCanonical)
   const provenanceQuestionNumber = nonEmptyString(provenance?.questionNumber)
   const teacherReviews = payload.teacherReviews
 
   if (
+    !identity ||
     !runId ||
     !createdAt ||
     !paperCode ||
@@ -483,16 +550,12 @@ function normaliseMarkingRun(payload: JsonRecord, identity: RequestIdentity): Ma
     needsReview === undefined ||
     confidence === undefined ||
     aoJudgements === undefined ||
-    !Array.isArray(strengths) ||
-    !strengths.every((item) => typeof item === 'string') ||
-    !Array.isArray(limitingFactors) ||
-    !limitingFactors.every((item) => typeof item === 'string') ||
-    !Array.isArray(improvementActions) ||
-    !improvementActions.every((item) => typeof item === 'string') ||
-    !isRecord(evidence) ||
+    !strengths ||
+    !limitingFactors ||
+    !improvementActions ||
+    !evidence ||
     modelReview === undefined ||
-    !Array.isArray(consistencyIssues) ||
-    !consistencyIssues.every((item) => typeof item === 'string') ||
+    !consistencyIssues ||
     !provenance ||
     !provenancePaperCanonical ||
     !provenanceQuestionNumber ||
@@ -501,6 +564,65 @@ function normaliseMarkingRun(payload: JsonRecord, identity: RequestIdentity): Ma
     throw new ApiError({
       code: 'invalid_response',
       message: '批改响应缺少必需字段，结果未被展示。',
+      status: 200,
+    })
+  }
+
+  const provenanceMatchesRequest =
+    provenance.qpSha256 === request.sourceSnapshot.qpSha256 &&
+    provenance.msSha256 === request.sourceSnapshot.msSha256 &&
+    provenance.parserVersion === request.sourceSnapshot.parserVersion &&
+    provenance.sourceVerificationStatus === request.sourceSnapshot.verificationStatus &&
+    provenance.sourceConfidence === request.sourceSnapshot.confidence &&
+    provenance.sourceConfirmation === request.sourceConfirmation &&
+    provenance.strategyVersion === request.strategyVersion &&
+    provenance.ocrStatus === request.ocrStatus &&
+    sha256Digest(provenance.qpSha256) !== undefined &&
+    sha256Digest(provenance.msSha256) !== undefined &&
+    provenance.essaySha256 === expectedEssaySha256 &&
+    nonEmptyString(provenance.promptVersion) !== undefined &&
+    nonEmptyString(provenance.modelVersion) !== undefined
+
+  const awardedSum = aoJudgements.reduce((total, judgement) => total + judgement.mark, 0)
+  const maximumSum = aoJudgements.reduce((total, judgement) => total + judgement.maxMark, 0)
+  const aoMarksAreInRange = aoJudgements.every(({ mark, maxMark: maximum }) => mark <= maximum)
+  const aoQuotesAreGrounded = aoJudgements.every(({ studentEvidenceQuotes }) =>
+    studentEvidenceQuotes.every((quote) => request.essayText.includes(quote)),
+  )
+  const evidenceQuotesAreGrounded = (evidence.studentQuotes as string[]).every((quote) =>
+    request.essayText.includes(quote),
+  )
+  const rawOutputIsConsistent =
+    aoMarksAreInRange &&
+    hasCompleteAoCoverage(aoJudgements) &&
+    hasExpectedAoAllocation(aoJudgements, maxMark) &&
+    awardedSum === awardedMark &&
+    maximumSum === maxMark &&
+    aoQuotesAreGrounded &&
+    evidenceQuotesAreGrounded
+  const modelIssuesIncluded = modelReview.issues.every((issue) => consistencyIssues.includes(issue))
+  const sourceRequiresReview =
+    request.sourceSnapshot.verificationStatus !== 'verified' ||
+    request.sourceSnapshot.confidence < 0.8
+  const reviewStateIsConsistent = needsReview
+    ? confidence === 'low' && consistencyIssues.length > 0 && modelIssuesIncluded
+    : !sourceRequiresReview &&
+      consistencyIssues.length === 0 &&
+      modelReview.isConsistent &&
+      modelReview.issues.length === 0 &&
+      modelReview.confidence !== 'low' &&
+      confidence === modelReview.confidence &&
+      rawOutputIsConsistent
+
+  if (
+    awardedMark > maxMark ||
+    (maxMark !== 8 && maxMark !== 12) ||
+    !provenanceMatchesRequest ||
+    !reviewStateIsConsistent
+  ) {
+    throw new ApiError({
+      code: 'invalid_response',
+      message: '批改响应的分数、AO 分配或复核状态不一致，结果未被展示。',
       status: 200,
     })
   }
@@ -574,7 +696,25 @@ export async function resolvePaperQuestion(
   return normaliseResolvedSource(payload, paperCode.trim(), questionNumber.trim())
 }
 
+async function sha256Utf8(value: string): Promise<string> {
+  try {
+    const subtle = globalThis.crypto?.subtle
+    if (!subtle || typeof TextEncoder === 'undefined') throw new Error('Web Crypto unavailable')
+    const digest = await subtle.digest('SHA-256', new TextEncoder().encode(value))
+    return [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('')
+  } catch {
+    throw new ApiError({
+      code: 'invalid_response',
+      message: '当前浏览器无法验证 Essay 与批改结果的绑定，结果未被展示。',
+      status: 0,
+    })
+  }
+}
+
 export async function createMarkingRun(request: MarkingRunRequest): Promise<MarkingRun> {
+  const expectedEssaySha256 = await sha256Utf8(request.essayText)
   const payload = await requestJson('/api/v1/economics/marking-runs', {
     method: 'POST',
     headers: {
@@ -583,15 +723,7 @@ export async function createMarkingRun(request: MarkingRunRequest): Promise<Mark
     },
     body: JSON.stringify(request),
   })
-  const identity = normaliseRequestIdentity(request.paperCode, request.questionNumber)
-  if (!identity) {
-    throw new ApiError({
-      code: 'invalid_response',
-      message: '批改请求缺少可验证的试卷代码或完整题号。',
-      status: 200,
-    })
-  }
-  return normaliseMarkingRun(payload, identity)
+  return normaliseMarkingRun(payload, request, expectedEssaySha256)
 }
 
 function normaliseTeacherReview(payload: JsonRecord, runId: string): TeacherReviewRecord {
@@ -631,6 +763,7 @@ function normaliseTeacherReview(payload: JsonRecord, runId: string): TeacherRevi
 export async function submitTeacherReview(
   runId: string,
   request: TeacherReviewRequest,
+  essayText: string,
 ): Promise<TeacherReviewRecord> {
   const payload = await requestJson(
     `/api/v1/economics/marking-runs/${encodeURIComponent(runId)}/teacher-review`,
@@ -640,7 +773,7 @@ export async function submitTeacherReview(
         Accept: 'application/json',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(request),
+      body: JSON.stringify({ ...request, essayText }),
     },
   )
   return normaliseTeacherReview(payload, runId)

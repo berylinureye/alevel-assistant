@@ -13,6 +13,9 @@ function wordCount(value: string): number {
   return value.trim() ? value.trim().split(/\s+/).length : 0
 }
 
+const MIN_ESSAY_CHARACTERS = 20
+const MAX_ESSAY_CHARACTERS = 50_000
+
 export function EssayInput({
   essayText,
   sourceReady,
@@ -21,7 +24,11 @@ export function EssayInput({
   onEssayTextChange,
   onSubmit,
 }: EssayInputProps) {
-  const canSubmit = sourceReady && essayText.trim().length >= 20 && !grading
+  const canSubmit =
+    sourceReady &&
+    essayText.trim().length >= MIN_ESSAY_CHARACTERS &&
+    essayText.length <= MAX_ESSAY_CHARACTERS &&
+    !grading
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (canSubmit) onSubmit()
@@ -50,6 +57,7 @@ export function EssayInput({
             id="essay-text"
             value={essayText}
             onChange={(event) => onEssayTextChange(event.target.value)}
+            maxLength={MAX_ESSAY_CHARACTERS}
             disabled={!sourceReady || grading}
             className="essay-textarea"
             rows={16}
@@ -63,7 +71,7 @@ export function EssayInput({
             <span className={sourceReady ? 'text-emerald-700' : 'text-slate-500'}>
               {sourceReady ? '✓ 当前 Essay 将绑定上方精确题源' : '题源尚未准备好'}
             </span>
-            <span className="text-slate-400">至少输入 20 个字符</span>
+            <span className="text-slate-400">输入 20–50,000 个字符</span>
           </div>
         </div>
 

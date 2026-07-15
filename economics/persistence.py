@@ -19,10 +19,13 @@ from economics.grading.privacy import (
     iter_private_content_strings,
     normalise_private_text,
     reconstructs_complete_essay,
+    reconstructs_complete_essay_from_values,
 )
 
 
 MAX_CANONICAL_GRADE_BYTES = 256 * 1024
+MIN_ESSAY_CHARS = 20
+MAX_ESSAY_CHARS = 50_000
 MIN_REVIEW_REASON_CHARS = 10
 MAX_REVIEW_REASON_CHARS = 2_000
 
@@ -353,6 +356,7 @@ class MarkingRunStore:
         run_id: str,
         teacher_mark: int,
         reason: str,
+        essay_text: str,
     ) -> TeacherReviewRecord | None:
         if type(run_id) is not str or not _is_uuid4(run_id):
             raise TeacherReviewValidationError("run ID must be a UUID4 string")
@@ -362,6 +366,12 @@ class MarkingRunStore:
             )
         if type(reason) is not str:
             raise TeacherReviewValidationError("review reason must be a strict string")
+        if type(essay_text) is not str:
+            raise TeacherReviewValidationError("essay must be a strict string")
+        if not MIN_ESSAY_CHARS <= len(essay_text) <= MAX_ESSAY_CHARS:
+            raise TeacherReviewValidationError(
+                "essay must contain between 20 and 50000 characters"
+            )
         normalized_reason = reason.strip()
         if not MIN_REVIEW_REASON_CHARS <= len(normalized_reason) <= MAX_REVIEW_REASON_CHARS:
             raise TeacherReviewValidationError(
@@ -384,9 +394,25 @@ class MarkingRunStore:
                     (run_id,),
                 ).fetchall()
                 record = _record_from_row(row, existing_rows)
+                if hashlib_sha256(essay_text) != record.essay_sha256:
+                    raise TeacherReviewValidationError(
+                        "essay does not match the immutable marking run"
+                    )
                 if teacher_mark > record.grade.max_mark:
                     raise TeacherReviewValidationError(
                         "teacher mark exceeds the run maximum"
+                    )
+                persisted_free_text = (
+                    *iter_private_content_strings(record.grade),
+                    *(review.reason for review in record.teacher_reviews),
+                    normalized_reason,
+                )
+                if reconstructs_complete_essay_from_values(
+                    essay_text,
+                    persisted_free_text,
+                ):
+                    raise TeacherReviewValidationError(
+                        "teacher reviews must not reconstruct the complete essay"
                     )
                 sequence = connection.execute(
                     "SELECT COALESCE(MAX(sequence), 0) + 1 "

@@ -83,7 +83,7 @@ export default function App() {
   const sourceReady = source !== null && (!source.requiresConfirmation || sourceConfirmed)
 
   const handleGrade = useCallback(async () => {
-    if (!source || !sourceReady || essayText.trim().length < 20) return
+    if (!source || !sourceReady || essayText.trim().length < 20 || essayText.length > 50_000) return
     const requestId = ++gradingRequest.current
     reviewRequest.current += 1
     setGradingStatus('grading')
@@ -97,6 +97,18 @@ export default function App() {
         essayText,
         strategyVersion: 'economics-essay-v1',
         sourceConfirmation: source.requiresConfirmation ? sourceConfirmed : false,
+        sourceSnapshot: {
+          paperCanonical: source.paperCanonical,
+          questionNumber: source.questionNumber,
+          qpSha256: source.provenance.qpSha256,
+          msSha256: source.provenance.msSha256,
+          questionPaperPages: source.qpPages,
+          markSchemePages: source.msPages,
+          parserVersion: source.provenance.parserVersion,
+          confidence: source.provenance.confidence,
+          verificationStatus: source.provenance.verificationStatus,
+          sourceFingerprint: source.provenance.sourceFingerprint,
+        },
         ocrStatus: 'not_applicable',
       })
       if (requestId !== gradingRequest.current) return
@@ -113,10 +125,10 @@ export default function App() {
     if (!run) throw new Error('当前没有可复核的批改记录。')
     const runId = run.runId
     const requestId = ++reviewRequest.current
-    const review = await submitTeacherReview(runId, request)
+    const review = await submitTeacherReview(runId, request, essayText)
     if (requestId !== reviewRequest.current) return
     setTeacherReview(review)
-  }, [run])
+  }, [essayText, run])
 
   return (
     <div className="app-shell min-h-screen">

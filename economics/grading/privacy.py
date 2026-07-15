@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 import re
 from typing import Union
 import unicodedata
@@ -97,20 +97,32 @@ def reconstructs_complete_essay(
 ) -> bool:
     """Return whether combined free-text fragments cover the complete essay."""
 
-    values = tuple(
-        value
-        for output in outputs
-        for value in iter_private_content_strings(output)
+    return reconstructs_complete_essay_from_values(
+        essay_text,
+        (
+            value
+            for output in outputs
+            for value in iter_private_content_strings(output)
+        ),
     )
+
+
+def reconstructs_complete_essay_from_values(
+    essay_text: str,
+    values: Iterable[str],
+) -> bool:
+    """Return whether arbitrary persisted free-text values reconstruct an essay."""
+
+    value_tuple = tuple(values)
     standard_view = (
         normalise_private_text(essay_text),
-        tuple(normalise_private_text(value) for value in values),
-        tuple(_normalise_span_text(value) for value in values),
+        tuple(normalise_private_text(value) for value in value_tuple),
+        tuple(_normalise_span_text(value) for value in value_tuple),
     )
     compositional_view = (
         _normalise_compositional_text(essay_text),
-        tuple(_normalise_compositional_text(value) for value in values),
-        tuple(_normalise_compositional_span_text(value) for value in values),
+        tuple(_normalise_compositional_text(value) for value in value_tuple),
+        tuple(_normalise_compositional_span_text(value) for value in value_tuple),
     )
 
     if _reconstructs_normalised_essay(
@@ -310,4 +322,5 @@ __all__ = [
     "iter_private_content_strings",
     "normalise_private_text",
     "reconstructs_complete_essay",
+    "reconstructs_complete_essay_from_values",
 ]

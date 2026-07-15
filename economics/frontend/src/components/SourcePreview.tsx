@@ -3,11 +3,10 @@ import type { ResolvedSource } from '../types'
 
 function pagesLabel(prefix: 'QP' | 'MS', pages: number[]): string {
   if (pages.length === 0) return `${prefix} 页码待核`
-  const sorted = [...pages].sort((left, right) => left - right)
-  const continuous = sorted.every((page, index) => index === 0 || page === sorted[index - 1] + 1)
-  const range = continuous && sorted.length > 1
-    ? `${sorted[0]}–${sorted[sorted.length - 1]}`
-    : sorted.join('、')
+  const continuous = pages.every((page, index) => index === 0 || page === pages[index - 1] + 1)
+  const range = continuous && pages.length > 1
+    ? `${pages[0]}–${pages[pages.length - 1]}`
+    : pages.join('、')
   return `${prefix} 第 ${range} 页`
 }
 

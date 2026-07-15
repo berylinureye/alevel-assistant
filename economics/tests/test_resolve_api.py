@@ -9,6 +9,7 @@ import pytest
 
 from economics.api.app import app as standalone_app
 from economics.api.app import create_app
+from economics.api.routes import _source_fingerprint
 from economics.corpus.repository import CorpusRepository
 from economics.domain.papers import PaperCode, QuestionNumber
 from economics.domain.sources import QuestionSourcePack
@@ -125,6 +126,7 @@ def test_resolve_returns_exact_verified_source_pack_with_complete_provenance(
             "parserVersion": "economics-source-v1",
             "confidence": 0.95,
             "verificationStatus": "verified",
+            "sourceFingerprint": _source_fingerprint(_source_pack()),
         },
     }
 

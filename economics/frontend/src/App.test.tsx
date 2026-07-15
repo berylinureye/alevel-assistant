@@ -36,9 +36,12 @@ const source: ResolvedSource = {
     questionNumber: '2(b)',
     qpSha256: 'qp-hash',
     msSha256: 'ms-hash',
+    questionPaperPages: [4],
+    markSchemePages: [10, 11],
     parserVersion: 'economics-source-v1',
     confidence: 0.95,
     verificationStatus: 'unverified',
+    sourceFingerprint: 'c'.repeat(64),
   },
 }
 
@@ -247,6 +250,7 @@ describe('Economics teacher workspace', () => {
   })
 
   it('labels an appended teacher review as authoritative without replacing the AI result', async () => {
+    const exactEssay = 'Indirect taxes may internalise negative external costs. A tax raises firms’ marginal costs, but the outcome depends on price elasticity.'
     const review: TeacherReviewRecord = {
       reviewId: 'review-1',
       runId: 'run-1',
@@ -260,7 +264,7 @@ describe('Economics teacher workspace', () => {
     await user.click(screen.getByRole('checkbox', { name: /我已核对当前题目与评分标准/ }))
     await user.type(
       screen.getByLabelText('学生 Essay 原文'),
-      'Indirect taxes may internalise negative external costs. A tax raises firms’ marginal costs, but the outcome depends on price elasticity.',
+      exactEssay,
     )
     await user.click(screen.getByRole('button', { name: '开始证据优先批改' }))
     await screen.findByRole('region', { name: '批改结果' })
@@ -273,6 +277,14 @@ describe('Economics teacher workspace', () => {
     )
     await user.click(screen.getByRole('button', { name: '提交老师复核' }))
 
+    expect(api.submitTeacherReview).toHaveBeenCalledWith(
+      run.runId,
+      {
+        teacherMark: 10,
+        reason: 'The final judgement is more developed than the model allowed for.',
+      },
+      exactEssay,
+    )
     expect(await screen.findByText('老师最终分：10 / 12')).toBeInTheDocument()
     expect(screen.getByText('老师复核为最终依据')).toBeInTheDocument()
     expect(screen.getByText(/AI 原建议分：9 \/ 12/)).toBeInTheDocument()
@@ -289,8 +301,66 @@ describe('Economics teacher workspace', () => {
     await user.click(screen.getByRole('button', { name: '开始证据优先批改' }))
 
     expect(api.createMarkingRun).toHaveBeenCalledWith(
-      expect.objectContaining({ essayText: exactEssay }),
+      expect.objectContaining({
+        essayText: exactEssay,
+        sourceSnapshot: {
+          paperCanonical: source.paperCanonical,
+          questionNumber: source.questionNumber,
+          qpSha256: source.provenance.qpSha256,
+          msSha256: source.provenance.msSha256,
+          questionPaperPages: source.qpPages,
+          markSchemePages: source.msPages,
+          parserVersion: source.provenance.parserVersion,
+          confidence: source.provenance.confidence,
+          verificationStatus: source.provenance.verificationStatus,
+          sourceFingerprint: source.provenance.sourceFingerprint,
+        },
+      }),
     )
+  })
+
+  it('enforces the 50,000 character Essay limit before submission', async () => {
+    const user = await resolveSource()
+    await user.click(screen.getByRole('checkbox', { name: /我已核对当前题目与评分标准/ }))
+    const textarea = screen.getByLabelText('学生 Essay 原文')
+    const submit = screen.getByRole('button', { name: '开始证据优先批改' })
+    vi.mocked(api.createMarkingRun).mockClear()
+
+    expect(textarea).toHaveAttribute('maxLength', '50000')
+    expect(screen.getByText('输入 20–50,000 个字符')).toBeInTheDocument()
+
+    fireEvent.change(textarea, { target: { value: 'x'.repeat(50_000) } })
+    expect(submit).toBeEnabled()
+
+    fireEvent.change(textarea, { target: { value: 'x'.repeat(50_001) } })
+    expect(submit).toBeDisabled()
+    fireEvent.submit(submit.closest('form')!)
+
+    expect(api.createMarkingRun).not.toHaveBeenCalled()
+  })
+
+  it('does not display a score when the marking response fails closed', async () => {
+    vi.mocked(api.createMarkingRun).mockRejectedValue(
+      new api.ApiError({
+        code: 'invalid_response',
+        message: '批改响应的分数与 AO 分配不一致，结果未被展示。',
+        status: 200,
+      }),
+    )
+    const user = await resolveSource()
+    await user.click(screen.getByRole('checkbox', { name: /我已核对当前题目与评分标准/ }))
+    await user.type(
+      screen.getByLabelText('学生 Essay 原文'),
+      'Indirect taxes can internalise an external cost, subject to elasticity.',
+    )
+
+    await user.click(screen.getByRole('button', { name: '开始证据优先批改' }))
+
+    expect(
+      await screen.findByText('批改响应的分数与 AO 分配不一致，结果未被展示。'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '批改结果' })).not.toBeInTheDocument()
+    expect(screen.queryByText('9 / 12')).not.toBeInTheDocument()
   })
 
   it('does not expose arbitrary error messages from unknown exceptions', async () => {

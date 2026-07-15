@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from economics.corpus.config import DEFAULT_DOWNLOAD_ROOT
 from economics.corpus.repository import CorpusRepository
@@ -24,6 +25,7 @@ DEFAULT_SOURCE_DB_PATH = (
 DEFAULT_RUN_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "economics.db"
 DEFAULT_DB_PATH = DEFAULT_SOURCE_DB_PATH
 MAX_REQUEST_BODY_BYTES = 128 * 1024
+MAX_REQUEST_BODY_MESSAGES = 1_024
 
 
 def _default_repository() -> CorpusRepository:
@@ -42,6 +44,116 @@ def _json_error(response: ErrorResponse, status_code: int) -> JSONResponse:
         status_code=status_code,
         content=response.model_dump(mode="json", by_alias=True),
     )
+
+
+def _invalid_content_length_response() -> JSONResponse:
+    response = ErrorResponse(
+        error=ErrorPayload(
+            code="invalid_input",
+            message="The Content-Length header is invalid.",
+            details={"fields": ["contentLength"]},
+        )
+    )
+    return _json_error(response, 400)
+
+
+def _request_too_large_response() -> JSONResponse:
+    response = ErrorResponse(
+        error=ErrorPayload(
+            code="request_too_large",
+            message="The request body exceeds the 128 KiB limit.",
+            details={},
+        )
+    )
+    return _json_error(response, 413)
+
+
+class RequestBodyLimitMiddleware:
+    """Reject HTTP bodies whose received bytes exceed a fixed limit."""
+
+    def __init__(self, app: ASGIApp, max_body_bytes: int) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        content_lengths = [
+            value
+            for name, value in scope.get("headers", [])
+            if name.lower() == b"content-length"
+        ]
+        if len(content_lengths) > 1:
+            await _invalid_content_length_response()(scope, receive, send)
+            return
+        if content_lengths:
+            raw_content_length = content_lengths[0]
+            if not raw_content_length.isdigit():
+                await _invalid_content_length_response()(scope, receive, send)
+                return
+            try:
+                declared_size = int(raw_content_length)
+            except ValueError:
+                await _invalid_content_length_response()(scope, receive, send)
+                return
+            if declared_size > self.max_body_bytes:
+                await _request_too_large_response()(scope, receive, send)
+                return
+
+        buffered_body = bytearray()
+        request_message_count = 0
+        completed = False
+        terminal_message: Message | None = None
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                terminal_message = message
+                break
+            if message["type"] != "http.request":
+                terminal_message = message
+                break
+            request_message_count += 1
+            if request_message_count > MAX_REQUEST_BODY_MESSAGES:
+                await _request_too_large_response()(scope, receive, send)
+                return
+            chunk = message.get("body", b"")
+            if len(buffered_body) + len(chunk) > self.max_body_bytes:
+                await _request_too_large_response()(scope, receive, send)
+                return
+            buffered_body.extend(chunk)
+            if not message.get("more_body", False):
+                completed = True
+                break
+
+        replay_messages: list[Message] = []
+        if request_message_count or completed:
+            replay_messages.append(
+                {
+                    "type": "http.request",
+                    "body": bytes(buffered_body),
+                    "more_body": not completed,
+                }
+            )
+        if terminal_message is not None:
+            replay_messages.append(terminal_message)
+        next_message = 0
+
+        async def replay_receive() -> Message:
+            nonlocal next_message
+            if next_message < len(replay_messages):
+                message = replay_messages[next_message]
+                next_message += 1
+                return message
+            return {"type": "http.disconnect"}
+
+        await self.app(scope, replay_receive, send)
 
 
 async def _resolve_error_handler(
@@ -66,6 +178,25 @@ async def _validation_error_handler(
         "strategyVersion": "strategyVersion",
         "source_confirmation": "sourceConfirmation",
         "sourceConfirmation": "sourceConfirmation",
+        "source_snapshot": "sourceSnapshot",
+        "sourceSnapshot": "sourceSnapshot",
+        "paper_canonical": "paperCanonical",
+        "paperCanonical": "paperCanonical",
+        "qp_sha256": "qpSha256",
+        "qpSha256": "qpSha256",
+        "ms_sha256": "msSha256",
+        "msSha256": "msSha256",
+        "question_paper_pages": "questionPaperPages",
+        "questionPaperPages": "questionPaperPages",
+        "mark_scheme_pages": "markSchemePages",
+        "markSchemePages": "markSchemePages",
+        "parser_version": "parserVersion",
+        "parserVersion": "parserVersion",
+        "confidence": "confidence",
+        "verification_status": "verificationStatus",
+        "verificationStatus": "verificationStatus",
+        "source_fingerprint": "sourceFingerprint",
+        "sourceFingerprint": "sourceFingerprint",
         "ocr_status": "ocrStatus",
         "ocrStatus": "ocrStatus",
         "teacher_mark": "teacherMark",
@@ -115,7 +246,7 @@ def create_app(
         version="1.0.0",
         description=(
             "Standalone Economics API. Deployments must retain the 128 KiB "
-            "request-body limit enforced when Content-Length is supplied."
+            "request-body limit enforced on the bytes actually received."
         ),
     )
     application.state.economics_repository = repository
@@ -124,43 +255,10 @@ def create_app(
     application.state.economics_run_store = run_store
     application.state.economics_run_store_factory = _default_run_store
 
-    @application.middleware("http")
-    async def reject_oversized_content_length(
-        request: Request,
-        call_next,
-    ):
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
-            try:
-                declared_size = int(content_length)
-            except ValueError:
-                response = ErrorResponse(
-                    error=ErrorPayload(
-                        code="invalid_input",
-                        message="The Content-Length header is invalid.",
-                        details={"fields": ["contentLength"]},
-                    )
-                )
-                return _json_error(response, 400)
-            if declared_size < 0:
-                response = ErrorResponse(
-                    error=ErrorPayload(
-                        code="invalid_input",
-                        message="The Content-Length header is invalid.",
-                        details={"fields": ["contentLength"]},
-                    )
-                )
-                return _json_error(response, 400)
-            if declared_size > MAX_REQUEST_BODY_BYTES:
-                response = ErrorResponse(
-                    error=ErrorPayload(
-                        code="request_too_large",
-                        message="The request body exceeds the 128 KiB limit.",
-                        details={},
-                    )
-                )
-                return _json_error(response, 413)
-        return await call_next(request)
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_body_bytes=MAX_REQUEST_BODY_BYTES,
+    )
 
     application.add_exception_handler(ResolveApiError, _resolve_error_handler)
     application.add_exception_handler(
@@ -217,6 +315,8 @@ __all__ = [
     "DEFAULT_RUN_DB_PATH",
     "DEFAULT_SOURCE_DB_PATH",
     "MAX_REQUEST_BODY_BYTES",
+    "MAX_REQUEST_BODY_MESSAGES",
+    "RequestBodyLimitMiddleware",
     "app",
     "create_app",
 ]

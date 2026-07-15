@@ -30,3 +30,28 @@ The audit never sends network requests or creates a missing database. The
 current sample should report one complete QP/MS pair, eight complete source
 packs, no missing assets, no checksum conflicts, and all eight packs as
 `unverified` until a teacher reviews their extracted text.
+
+## Marking safety boundaries
+
+- A marking request must echo the resolver's exact source snapshot and
+  fingerprint. If the indexed text, PDF hashes, pages, parser, confidence, or
+  verification status changes, the API rejects grading and requires a fresh
+  preview.
+- Marking runs persist only the essay SHA-256 and counts, never the complete
+  essay. Teacher-review submissions resend the same essay only for transient
+  identity and reconstruction checks; the essay is not added to SQLite.
+- The API enforces its 128 KiB body limit against bytes actually received,
+  including requests without `Content-Length`.
+
+## Local verification
+
+```bash
+PYTHONPATH=. pytest -q economics/tests
+cd economics/frontend && npm test && npm run build
+```
+
+The frontend development server binds to `127.0.0.1` by default. Set
+`ECONOMICS_DEV_HOST` explicitly only when LAN access is intended. The standalone
+API deliberately returns a structured `503 model_not_configured` until a real
+Economics grading service is injected; tests and local acceptance checks use a
+deterministic fake model and never call a paid provider.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 from pathlib import Path
 import sqlite3
 import stat
@@ -38,6 +39,7 @@ from .schemas import (
     MarkingRunResponse,
     ResolveResponse,
     SourceProvenanceResponse,
+    SourceSnapshotRequest,
     TeacherReviewCreateRequest,
     TeacherReviewResponse,
 )
@@ -304,7 +306,57 @@ def _source_response(pack: QuestionSourcePack) -> ResolveResponse:
             parser_version=pack.parser_version,
             confidence=pack.confidence,
             verification_status=pack.verification_status,
+            source_fingerprint=_source_fingerprint(pack),
         ),
+    )
+
+
+def _source_fingerprint(pack: QuestionSourcePack) -> str:
+    """Hash every grading-relevant source field shown by the resolver."""
+
+    payload = {
+        "paperCanonical": pack.paper_code.canonical,
+        "questionNumber": pack.question_number.canonical,
+        "questionText": pack.question_text,
+        "maxMark": pack.max_mark,
+        "questionPaperPages": list(pack.qp_pages),
+        "markSchemePages": list(pack.ms_pages),
+        "genericMarkSchemeText": pack.generic_mark_scheme_text,
+        "markSchemeText": pack.mark_scheme_text,
+        "indicativeContent": pack.indicative_content,
+        "guidance": pack.guidance,
+        "qpSha256": pack.qp_sha256,
+        "msSha256": pack.ms_sha256,
+        "parserVersion": pack.parser_version,
+        "confidence": pack.confidence,
+        "verificationStatus": pack.verification_status,
+    }
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _source_snapshot_matches(
+    payload: SourceSnapshotRequest,
+    pack: QuestionSourcePack,
+) -> bool:
+    return all(
+        (
+            payload.paper_canonical == pack.paper_code.canonical,
+            payload.question_number == pack.question_number.canonical,
+            payload.qp_sha256 == pack.qp_sha256,
+            payload.ms_sha256 == pack.ms_sha256,
+            tuple(payload.question_paper_pages) == pack.qp_pages,
+            tuple(payload.mark_scheme_pages) == pack.ms_pages,
+            payload.parser_version == pack.parser_version,
+            payload.confidence == pack.confidence,
+            payload.verification_status == pack.verification_status,
+            payload.source_fingerprint == _source_fingerprint(pack),
+        )
     )
 
 
@@ -482,6 +534,16 @@ def create_marking_run(
         payload.question_number,
     )
     pack = resolution.pack
+    if not _source_snapshot_matches(payload.source_snapshot, pack):
+        raise ResolveApiError(
+            409,
+            "source_changed",
+            "The displayed source no longer matches the resolved source.",
+            {
+                "paperCanonical": resolution.paper_code.canonical,
+                "questionNumber": resolution.question_number.canonical,
+            },
+        )
     uncertain = pack.verification_status != "verified" or pack.confidence < 0.8
     if uncertain and not payload.source_confirmation:
         raise ResolveApiError(
@@ -601,13 +663,14 @@ def append_teacher_review(
             normalized_run_id,
             payload.teacher_mark,
             payload.reason,
+            payload.essay_text,
         )
     except TeacherReviewValidationError as exc:
         raise ResolveApiError(
             400,
             "invalid_input",
             "Invalid teacher review body.",
-            {"fields": ["teacherMark"]},
+            {"fields": ["teacherMark", "reason", "essayText"]},
         ) from exc
     except MarkingRunCorruptError as exc:
         raise _marking_run_corrupt() from exc

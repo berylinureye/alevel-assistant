@@ -4,6 +4,7 @@ import hashlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from economics.api.app import create_app
+from economics.api.routes import _source_fingerprint
 from economics.corpus.repository import CorpusRepository
 from economics.domain.papers import PaperCode
 from economics.domain.papers import QuestionNumber
@@ -174,11 +176,13 @@ def test_teacher_reviews_append_in_sequence_without_mutating_the_grade(tmp_path)
         run.run_id,
         9,
         "  Best-fit judgement after checking evaluation depth.  ",
+        ESSAY,
     )
     second = store.append_teacher_review(
         run.run_id,
         8,
         "The original recommendation is also defensible.",
+        ESSAY,
     )
     loaded = store.get(run.run_id)
 
@@ -188,6 +192,63 @@ def test_teacher_reviews_append_in_sequence_without_mutating_the_grade(tmp_path)
     assert second.sequence == 2
     assert loaded.grade == run.grade
     assert loaded.teacher_reviews == (first, second)
+
+
+def test_teacher_review_rejects_a_complete_essay_and_cross_review_reconstruction(
+    tmp_path,
+):
+    store = _store(tmp_path)
+    run = store.create(PAPER_CODE, ESSAY, _grade())
+
+    with pytest.raises(TeacherReviewValidationError):
+        store.append_teacher_review(
+            run.run_id,
+            8,
+            f"Teacher note: {ESSAY}",
+            ESSAY,
+        )
+    with pytest.raises(TeacherReviewValidationError):
+        store.append_teacher_review(
+            run.run_id,
+            8,
+            f"Teacher note:\n{ESSAY.swapcase().replace(' ', chr(10))}",
+            ESSAY,
+        )
+
+    split_at = len(ESSAY) // 2
+    first = store.append_teacher_review(
+        run.run_id,
+        8,
+        ESSAY[:split_at],
+        ESSAY,
+    )
+    with pytest.raises(TeacherReviewValidationError):
+        store.append_teacher_review(
+            run.run_id,
+            8,
+            ESSAY[split_at:],
+            ESSAY,
+        )
+
+    loaded = store.get(run.run_id)
+    assert first is not None and loaded is not None
+    assert loaded.teacher_reviews == (first,)
+    assert ESSAY not in loaded.teacher_reviews[0].reason
+
+
+def test_teacher_review_rejects_an_essay_that_does_not_match_the_run(tmp_path):
+    store = _store(tmp_path)
+    run = store.create(PAPER_CODE, ESSAY, _grade())
+
+    with pytest.raises(TeacherReviewValidationError):
+        store.append_teacher_review(
+            run.run_id,
+            8,
+            "A valid independent reason for the teacher's decision.",
+            "A different essay body with enough characters to pass validation.",
+        )
+
+    assert store.get(run.run_id).teacher_reviews == ()
 
 
 @pytest.mark.parametrize(
@@ -207,12 +268,13 @@ def test_teacher_review_validation_is_strict_and_unknown_runs_are_not_created(
     run = store.create(PAPER_CODE, ESSAY, _grade())
 
     with pytest.raises(TeacherReviewValidationError):
-        store.append_teacher_review(run.run_id, teacher_mark, reason)
+        store.append_teacher_review(run.run_id, teacher_mark, reason, ESSAY)
 
     assert store.append_teacher_review(
         "00000000-0000-4000-8000-000000000000",
         8,
         "A valid review for a run that does not exist.",
+        ESSAY,
     ) is None
     assert store.get(run.run_id).teacher_reviews == ()
 
@@ -226,6 +288,7 @@ def test_every_store_connection_enables_foreign_keys_and_triggers_block_mutation
         run.run_id,
         8,
         "The recommendation is retained after review.",
+        ESSAY,
     )
     assert review is not None
 
@@ -483,6 +546,7 @@ def test_concurrent_teacher_reviews_receive_unique_ordered_sequences(tmp_path):
             run.run_id,
             8,
             f"Concurrent teacher review number {index:02d} is valid.",
+            ESSAY,
         )
 
     with ThreadPoolExecutor(max_workers=4) as executor:
@@ -603,10 +667,29 @@ def _marking_payload(**updates: object) -> dict[str, object]:
         "essayText": ESSAY,
         "strategyVersion": "economics-essay-v1",
         "sourceConfirmation": False,
+        "sourceSnapshot": _source_snapshot(),
         "ocrStatus": "not_applicable",
     }
     payload.update(updates)
     return payload
+
+
+def _source_snapshot(
+    pack: QuestionSourcePack | None = None,
+) -> dict[str, object]:
+    source = pack or _source_pack()
+    return {
+        "paperCanonical": source.paper_code.canonical,
+        "questionNumber": source.question_number.canonical,
+        "qpSha256": source.qp_sha256,
+        "msSha256": source.ms_sha256,
+        "questionPaperPages": list(source.qp_pages),
+        "markSchemePages": list(source.ms_pages),
+        "parserVersion": source.parser_version,
+        "confidence": source.confidence,
+        "verificationStatus": source.verification_status,
+        "sourceFingerprint": _source_fingerprint(source),
+    }
 
 
 def _api_client(
@@ -708,16 +791,17 @@ def test_uncertain_source_requires_confirmation_then_forces_review(
     verification_status,
 ):
     service = RecordingGradingService()
+    pack = _source_pack(
+        confidence=confidence,
+        verification_status=verification_status,
+    )
     client, _repository_value, _service, _store_value = _api_client(
         tmp_path,
-        pack=_source_pack(
-            confidence=confidence,
-            verification_status=verification_status,
-        ),
+        pack=pack,
         service=service,
     )
 
-    refused = _create_run(client)
+    refused = _create_run(client, sourceSnapshot=_source_snapshot(pack))
 
     assert refused.status_code == 409
     assert refused.json()["error"] == {
@@ -730,11 +814,103 @@ def test_uncertain_source_requires_confirmation_then_forces_review(
     }
     assert service.calls == []
 
-    accepted = _create_run(client, sourceConfirmation=True)
+    accepted = _create_run(
+        client,
+        sourceConfirmation=True,
+        sourceSnapshot=_source_snapshot(pack),
+    )
     assert accepted.status_code == 201
     assert accepted.json()["needsReview"] is True
     assert accepted.json()["confidence"] == "low"
     assert accepted.json()["provenance"]["sourceConfirmation"] is True
+
+
+def test_marking_run_binds_the_displayed_source_snapshot_before_model_call(
+    tmp_path,
+):
+    client, repository, service, _store_value = _api_client(tmp_path)
+    displayed_snapshot = _source_snapshot()
+
+    replacement = replace(
+        _source_pack(),
+        qp_pages=(7,),
+        parser_version="economics-source-v4",
+    )
+    repository.save(replacement)
+
+    response = _create_run(
+        client,
+        sourceSnapshot=displayed_snapshot,
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"] == {
+        "code": "source_changed",
+        "message": "The displayed source no longer matches the resolved source.",
+        "details": {
+            "paperCanonical": PAPER_CODE.canonical,
+            "questionNumber": "2(b)",
+        },
+    }
+    assert service.calls == []
+
+
+def test_marking_run_accepts_an_exact_source_snapshot(tmp_path):
+    client, _repository_value, service, _store_value = _api_client(tmp_path)
+
+    response = _create_run(client, sourceSnapshot=_source_snapshot())
+
+    assert response.status_code == 201
+    assert len(service.calls) == 1
+
+
+def test_source_fingerprint_detects_extracted_content_changes(tmp_path):
+    client, repository, service, _store_value = _api_client(tmp_path)
+    displayed_snapshot = _source_snapshot()
+    repository.save(
+        replace(
+            _source_pack(),
+            question_text="A replacement question with the same source metadata. [12]",
+            mark_scheme_text="A replacement rubric with the same PDF hashes and pages.",
+        )
+    )
+
+    response = _create_run(client, sourceSnapshot=displayed_snapshot)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "source_changed"
+    assert service.calls == []
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    (
+        ("paperCanonical", "9708_s24_23"),
+        ("questionNumber", "3"),
+        ("qpSha256", "0" * 64),
+        ("msSha256", "1" * 64),
+        ("questionPaperPages", [7]),
+        ("markSchemePages", [6]),
+        ("parserVersion", "economics-source-v4"),
+        ("confidence", 0.8),
+        ("verificationStatus", "unverified"),
+        ("sourceFingerprint", "2" * 64),
+    ),
+)
+def test_any_source_snapshot_difference_fails_closed_before_grading(
+    tmp_path,
+    field,
+    replacement,
+):
+    client, _repository_value, service, _store_value = _api_client(tmp_path)
+    snapshot = _source_snapshot()
+    snapshot[field] = replacement
+
+    response = _create_run(client, sourceSnapshot=snapshot)
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "source_changed"
+    assert service.calls == []
 
 
 @pytest.mark.parametrize(
@@ -1012,6 +1188,33 @@ def test_create_request_is_strict_allowlisted_and_cannot_inject_server_fields(
     assert service.calls == []
 
 
+def test_source_snapshot_is_required_and_uses_canonical_page_lists(tmp_path):
+    client, _repository_value, service, _store_value = _api_client(tmp_path)
+    missing = _marking_payload()
+    missing.pop("sourceSnapshot")
+    duplicate = _marking_payload()
+    duplicate["sourceSnapshot"]["questionPaperPages"] = [2, 2]
+
+    missing_response = client.post(
+        "/api/v1/economics/marking-runs",
+        json=missing,
+    )
+    duplicate_response = client.post(
+        "/api/v1/economics/marking-runs",
+        json=duplicate,
+    )
+
+    assert missing_response.status_code == 400
+    assert missing_response.json()["error"]["details"] == {
+        "fields": ["sourceSnapshot"]
+    }
+    assert duplicate_response.status_code == 400
+    assert duplicate_response.json()["error"]["details"] == {
+        "fields": ["questionPaperPages"]
+    }
+    assert service.calls == []
+
+
 def test_snake_case_create_fields_are_rejected_without_echoing_the_essay(tmp_path):
     client, _repository_value, service, _store_value = _api_client(tmp_path)
     secret_essay = "secret essay content that must never appear in an error"
@@ -1037,6 +1240,7 @@ def test_teacher_review_endpoint_is_append_only_and_returns_exact_shape(tmp_path
         json={
             "teacherMark": 9,
             "reason": "  Best-fit judgement after checking evaluation depth.  ",
+            "essayText": ESSAY,
         },
     )
     second_response = client.post(
@@ -1044,6 +1248,7 @@ def test_teacher_review_endpoint_is_append_only_and_returns_exact_shape(tmp_path
         json={
             "teacherMark": 8,
             "reason": "The original recommendation is defensible too.",
+            "essayText": ESSAY,
         },
     )
 
@@ -1067,15 +1272,77 @@ def test_teacher_review_endpoint_is_append_only_and_returns_exact_shape(tmp_path
     assert loaded["teacherReviews"] == [first, second_response.json()]
 
 
+def test_teacher_review_endpoint_requires_the_matching_essay_without_persisting_it(
+    tmp_path,
+):
+    client, _repository_value, _service, store = _api_client(tmp_path)
+    run = _create_run(client, sourceSnapshot=_source_snapshot()).json()
+    endpoint = (
+        f"/api/v1/economics/marking-runs/{run['runId']}/teacher-review"
+    )
+
+    accepted = client.post(
+        endpoint,
+        json={
+            "teacherMark": 9,
+            "reason": "Best-fit judgement after checking evaluation depth.",
+            "essayText": ESSAY,
+        },
+    )
+    leaked = client.post(
+        endpoint,
+        json={
+            "teacherMark": 9,
+            "reason": f"Do not persist this: {ESSAY}",
+            "essayText": ESSAY,
+        },
+    )
+
+    assert accepted.status_code == 201
+    assert leaked.status_code == 400
+    assert leaked.json()["error"]["code"] == "invalid_input"
+    with sqlite3.connect(store.db_path) as connection:
+        reasons = [
+            row[0]
+            for row in connection.execute(
+                "SELECT reason FROM teacher_reviews WHERE run_id = ?",
+                (run["runId"],),
+            )
+        ]
+    assert reasons == ["Best-fit judgement after checking evaluation depth."]
+    assert ESSAY not in "".join(reasons)
+
+
 @pytest.mark.parametrize(
     "body",
     (
-        {"teacherMark": True, "reason": "A boolean must not be accepted here."},
-        {"teacherMark": "8", "reason": "A numeric string must not be accepted."},
-        {"teacherMark": 13, "reason": "This mark exceeds the immutable maximum."},
-        {"teacherMark": 8, "reason": " short "},
-        {"teacher_mark": 8, "reason": "Snake case must not be accepted here."},
-        {"teacherMark": 8, "reason": "A valid reason is present.", "runId": "x"},
+        {
+            "teacherMark": True,
+            "reason": "A boolean must not be accepted here.",
+            "essayText": ESSAY,
+        },
+        {
+            "teacherMark": "8",
+            "reason": "A numeric string must not be accepted.",
+            "essayText": ESSAY,
+        },
+        {
+            "teacherMark": 13,
+            "reason": "This mark exceeds the immutable maximum.",
+            "essayText": ESSAY,
+        },
+        {"teacherMark": 8, "reason": " short ", "essayText": ESSAY},
+        {
+            "teacher_mark": 8,
+            "reason": "Snake case must not be accepted here.",
+            "essayText": ESSAY,
+        },
+        {
+            "teacherMark": 8,
+            "reason": "A valid reason is present.",
+            "essayText": ESSAY,
+            "runId": "x",
+        },
     ),
 )
 def test_teacher_review_request_validation_is_strict(tmp_path, body):
@@ -1101,7 +1368,11 @@ def test_unknown_and_malformed_run_ids_fail_safely(tmp_path, method):
             "/api/v1/economics/marking-runs/00000000-0000-4000-8000-000000000000"
         )
     else:
-        body = {"teacherMark": 8, "reason": "This review target does not exist."}
+        body = {
+            "teacherMark": 8,
+            "reason": "This review target does not exist.",
+            "essayText": ESSAY,
+        }
         malformed = client.post(
             "/api/v1/economics/marking-runs/not-a-uuid/teacher-review", json=body
         )

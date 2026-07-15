@@ -5,9 +5,12 @@ export interface SourceProvenance {
   questionNumber: string
   qpSha256: string
   msSha256: string
+  questionPaperPages: number[]
+  markSchemePages: number[]
   parserVersion: string
   confidence: number
-  verificationStatus: VerificationStatus
+  verificationStatus: Exclude<VerificationStatus, 'rejected'>
+  sourceFingerprint: string
   [key: string]: unknown
 }
 
@@ -24,7 +27,7 @@ export interface ResolvedSource {
   qpPages: number[]
   msPages: number[]
   extractionConfidence: number
-  verificationStatus: VerificationStatus
+  verificationStatus: Exclude<VerificationStatus, 'rejected'>
   requiresConfirmation: boolean
   provenance: SourceProvenance
 }
@@ -35,14 +38,28 @@ export interface MarkingRunRequest {
   essayText: string
   strategyVersion: string
   sourceConfirmation: boolean
+  sourceSnapshot: SourceSnapshot
   ocrStatus: 'not_applicable'
+}
+
+export interface SourceSnapshot {
+  paperCanonical: string
+  questionNumber: string
+  qpSha256: string
+  msSha256: string
+  questionPaperPages: number[]
+  markSchemePages: number[]
+  parserVersion: string
+  confidence: number
+  verificationStatus: Exclude<VerificationStatus, 'rejected'>
+  sourceFingerprint: string
 }
 
 export interface AoJudgement {
   ao: 'AO1' | 'AO2' | 'AO3' | 'AO1+AO2'
-  mark?: number
-  maxMark?: number
-  level?: string
+  mark: number
+  maxMark: number
+  level: string
   rationale: string
   studentEvidenceQuotes: string[]
   rubricReferences: string[]

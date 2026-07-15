@@ -5,6 +5,10 @@ import { createMarkingRun, resolvePaperQuestion, submitTeacherReview } from './c
 const fetchMock = vi.fn<typeof fetch>()
 const QP_SHA256 = 'a'.repeat(64)
 const MS_SHA256 = 'b'.repeat(64)
+const SOURCE_FINGERPRINT = 'c'.repeat(64)
+const ESSAY_SHA256 = 'd1ecd464bed7cab06e492ea37d0e8c1236577f9891d915c00ca0ee39e16a6a73'
+const WHITESPACE_ESSAY_SHA256 = 'fbf1723593a0f3a3624c28e613ff0f2db84314a04bfa4db58e2d9d793b0c0f76'
+const OTHER_ESSAY_SHA256 = '0c474eacb109083f3c6379e582e86121734d7d3ad609c4946ca90d3424775bbb'
 
 const markingRequest = {
   paperCode: '9708/22/M/J/24',
@@ -12,6 +16,18 @@ const markingRequest = {
   essayText: 'A sufficiently long teacher-provided essay response.',
   strategyVersion: 'economics-essay-v1',
   sourceConfirmation: true,
+  sourceSnapshot: {
+    paperCanonical: '9708_s24_22',
+    questionNumber: '2(b)',
+    qpSha256: QP_SHA256,
+    msSha256: MS_SHA256,
+    questionPaperPages: [4],
+    markSchemePages: [10, 11],
+    parserVersion: 'economics-source-v1',
+    confidence: 0.95,
+    verificationStatus: 'unverified' as const,
+    sourceFingerprint: SOURCE_FINGERPRINT,
+  },
   ocrStatus: 'not_applicable' as const,
 }
 
@@ -40,6 +56,7 @@ function validResolverPayload(): Record<string, unknown> {
       parserVersion: 'economics-source-v1',
       confidence: 0.95,
       verificationStatus: 'verified',
+      sourceFingerprint: SOURCE_FINGERPRINT,
     },
   }
 }
@@ -55,7 +72,7 @@ function validMarkingPayload(): Record<string, unknown> {
     maxMark: 12,
     overallLevel: 'Level 3',
     needsReview: true,
-    confidence: 'medium',
+    confidence: 'low',
     aoJudgements: [
       {
         ao: 'AO1+AO2',
@@ -79,7 +96,15 @@ function validMarkingPayload(): Record<string, unknown> {
     strengths: ['Developed chain.'],
     limitingFactors: ['Context is thin.'],
     improvementActions: ['Name a market.'],
-    evidence: { claims: [] },
+    evidence: {
+      claims: [],
+      analysisChains: [],
+      contextualApplication: [],
+      evaluation: [],
+      judgement: [],
+      diagramReferences: [],
+      studentQuotes: ['raises marginal cost'],
+    },
     modelReview: {
       isConsistent: false,
       issues: ['source requires review'],
@@ -89,10 +114,45 @@ function validMarkingPayload(): Record<string, unknown> {
     provenance: {
       paperCanonical: '9708_s24_22',
       questionNumber: '2(b)',
+      qpSha256: QP_SHA256,
+      msSha256: MS_SHA256,
+      parserVersion: 'economics-source-v1',
+      sourceVerificationStatus: 'unverified',
+      sourceConfidence: 0.95,
+      sourceConfirmation: true,
+      ocrStatus: 'not_applicable',
       strategyVersion: 'economics-essay-v1',
+      promptVersion: 'economics-evidence-first-v1',
+      modelVersion: 'fake-structured-model-v1',
+      essaySha256: ESSAY_SHA256,
     },
     teacherReviews: [],
   }
+}
+
+const trustedMarkingRequest = {
+  ...markingRequest,
+  sourceConfirmation: false,
+  sourceSnapshot: {
+    ...markingRequest.sourceSnapshot,
+    verificationStatus: 'verified' as const,
+  },
+}
+
+function cleanTrustedMarkingPayload(): Record<string, unknown> {
+  const payload = validMarkingPayload()
+  payload.needsReview = false
+  payload.confidence = 'high'
+  payload.modelReview = { isConsistent: true, issues: [], confidence: 'high' }
+  payload.consistencyIssues = []
+  const provenance = payload.provenance as Record<string, unknown>
+  provenance.sourceVerificationStatus = 'verified'
+  provenance.sourceConfirmation = false
+  for (const judgement of payload.aoJudgements as Record<string, unknown>[]) {
+    judgement.studentEvidenceQuotes = ['teacher-provided essay']
+  }
+  ;(payload.evidence as Record<string, unknown>).studentQuotes = ['teacher-provided essay']
+  return payload
 }
 
 function jsonResponse(payload: Record<string, unknown>, status = 200): Response {
@@ -130,6 +190,7 @@ describe('Economics API client', () => {
             parserVersion: 'economics-source-v1',
             confidence: 0.95,
             verificationStatus: 'unverified',
+            sourceFingerprint: SOURCE_FINGERPRINT,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -190,6 +251,7 @@ describe('Economics API client', () => {
             parserVersion: 'economics-source-v1',
             confidence,
             verificationStatus,
+            sourceFingerprint: SOURCE_FINGERPRINT,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -224,6 +286,7 @@ describe('Economics API client', () => {
             parserVersion: 'economics-source-v1',
             confidence: 0.95,
             verificationStatus: 'unverified',
+            sourceFingerprint: SOURCE_FINGERPRINT,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -272,6 +335,7 @@ describe('Economics API client', () => {
             parserVersion: 'economics-source-v1',
             confidence: 0.95,
             verificationStatus: 'unverified',
+            sourceFingerprint: SOURCE_FINGERPRINT,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -305,6 +369,7 @@ describe('Economics API client', () => {
             parserVersion: 'economics-source-v1',
             confidence: 0.95,
             verificationStatus: 'unverified',
+            sourceFingerprint: SOURCE_FINGERPRINT,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -349,6 +414,7 @@ describe('Economics API client', () => {
             parserVersion: 'economics-source-v1',
             confidence: 0.95,
             verificationStatus: 'unverified',
+            sourceFingerprint: SOURCE_FINGERPRINT,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -387,6 +453,7 @@ describe('Economics API client', () => {
             parserVersion: 'economics-source-v1',
             confidence: 0.25,
             verificationStatus: 'unverified',
+            sourceFingerprint: SOURCE_FINGERPRINT,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -423,6 +490,7 @@ describe('Economics API client', () => {
             parserVersion: 'economics-source-v1',
             confidence: 0.95,
             verificationStatus: 'rejected',
+            sourceFingerprint: SOURCE_FINGERPRINT,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -499,6 +567,12 @@ describe('Economics API client', () => {
       },
     },
     {
+      name: 'missing source fingerprint',
+      mutate: (payload: Record<string, unknown>) => {
+        delete (payload.provenance as Record<string, unknown>).sourceFingerprint
+      },
+    },
+    {
       name: 'missing provenance confidence',
       mutate: (payload: Record<string, unknown>) => {
         delete (payload.provenance as Record<string, unknown>).confidence
@@ -555,6 +629,26 @@ describe('Economics API client', () => {
   it('rejects conflicting top-level and provenance MS page order', async () => {
     const payload = validResolverPayload()
     payload.msPages = [11, 10]
+    fetchMock.mockResolvedValue(jsonResponse(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(resolvePaperQuestion('9708/22/M/J/24', '2(b)')).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it.each([
+    ['duplicate QP pages', 'questionPaperPages', [4, 4]],
+    ['reversed QP pages', 'questionPaperPages', [5, 4]],
+    ['duplicate MS pages', 'markSchemePages', [10, 10]],
+    ['reversed MS pages', 'markSchemePages', [11, 10]],
+  ])('rejects provenance with %s even when no top-level page alias exists', async (
+    _name,
+    field,
+    pages,
+  ) => {
+    const payload = validResolverPayload()
+    ;(payload.provenance as Record<string, unknown>)[field] = pages
     fetchMock.mockResolvedValue(jsonResponse(payload))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -631,65 +725,20 @@ describe('Economics API client', () => {
     )
   })
 
-  it('sends only the exact resolved identifiers and pasted essay for marking', async () => {
-    fetchMock.mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          runId: 'run-1',
-          createdAt: '2026-07-15T08:00:00Z',
-          paperCode: '9708/22/M/J/24',
-          paperCanonical: '9708_s24_22',
-          questionNumber: '2(b)',
-          awardedMark: 9,
-          maxMark: 12,
-          overallLevel: 'Level 3',
-          needsReview: true,
-          confidence: 'medium',
-          aoJudgements: [
-            {
-              ao: 'AO3',
-              mark: 3,
-              maxMark: 4,
-              level: 'Level 3',
-              rationale: 'Supported evaluation.',
-              studentEvidenceQuotes: ['depends on elasticity'],
-              rubricReferences: ['Table B'],
-            },
-            {
-              ao: 'AO1+AO2',
-              mark: 6,
-              maxMark: 8,
-              level: 'Level 3',
-              rationale: 'Developed analysis.',
-              studentEvidenceQuotes: ['raises marginal cost'],
-              rubricReferences: ['Table A'],
-            },
-          ],
-          strengths: ['Developed chain.'],
-          limitingFactors: ['Context is thin.'],
-          improvementActions: ['Name a market.'],
-          evidence: { claims: [] },
-          modelReview: { isConsistent: false, issues: ['source requires review'], confidence: 'medium' },
-          consistencyIssues: ['source requires review'],
-          provenance: {
-            paperCanonical: '9708_s24_22',
-            questionNumber: '2(b)',
-            strategyVersion: 'economics-essay-v1',
-          },
-          teacherReviews: [],
-        }),
-        { status: 201, headers: { 'Content-Type': 'application/json' } },
-      ),
-    )
+  it('sends the exact previewed source snapshot and pasted essay for marking', async () => {
+    const response = validMarkingPayload()
+    response.runId = 'run-1'
+    ;(response.provenance as Record<string, unknown>).essaySha256 = WHITESPACE_ESSAY_SHA256
+    response.aoJudgements = [
+      (response.aoJudgements as unknown[])[1],
+      (response.aoJudgements as unknown[])[0],
+    ]
+    fetchMock.mockResolvedValue(jsonResponse(response, 201))
     vi.stubGlobal('fetch', fetchMock)
 
     const run = await createMarkingRun({
-      paperCode: '9708/22/M/J/24',
-      questionNumber: '2(b)',
+      ...markingRequest,
       essayText: '  A sufficiently long teacher-provided essay response.\n',
-      strategyVersion: 'economics-essay-v1',
-      sourceConfirmation: true,
-      ocrStatus: 'not_applicable',
     })
 
     expect(fetchMock).toHaveBeenCalledWith(
@@ -697,12 +746,8 @@ describe('Economics API client', () => {
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({
-          paperCode: '9708/22/M/J/24',
-          questionNumber: '2(b)',
+          ...markingRequest,
           essayText: '  A sufficiently long teacher-provided essay response.\n',
-          strategyVersion: 'economics-essay-v1',
-          sourceConfirmation: true,
-          ocrStatus: 'not_applicable',
         }),
       }),
     )
@@ -720,12 +765,7 @@ describe('Economics API client', () => {
 
     await expect(
       createMarkingRun({
-        paperCode: '9708/22/M/J/24',
-        questionNumber: '2(b)',
-        essayText: 'A sufficiently long teacher-provided essay response.',
-        strategyVersion: 'economics-essay-v1',
-        sourceConfirmation: true,
-        ocrStatus: 'not_applicable',
+        ...markingRequest,
       }),
     ).rejects.toEqual(expect.objectContaining({ code: 'invalid_response' }))
   })
@@ -813,6 +853,489 @@ describe('Economics API client', () => {
     },
   )
 
+  it.each([
+    {
+      name: 'a fractional awarded mark',
+      mutate: (payload: Record<string, unknown>) => { payload.awardedMark = 8.5 },
+    },
+    {
+      name: 'a negative awarded mark',
+      mutate: (payload: Record<string, unknown>) => { payload.awardedMark = -1 },
+    },
+    {
+      name: 'an awarded mark above the run maximum',
+      mutate: (payload: Record<string, unknown>) => { payload.awardedMark = 13 },
+    },
+    {
+      name: 'a fractional run maximum',
+      mutate: (payload: Record<string, unknown>) => { payload.maxMark = 12.5 },
+    },
+    {
+      name: 'no AO judgements',
+      mutate: (payload: Record<string, unknown>) => { payload.aoJudgements = [] },
+    },
+    {
+      name: 'only one AO judgement',
+      mutate: (payload: Record<string, unknown>) => {
+        payload.aoJudgements = [(payload.aoJudgements as unknown[])[0]]
+      },
+    },
+    {
+      name: 'more than three AO judgements',
+      mutate: (payload: Record<string, unknown>) => {
+        const judgements = payload.aoJudgements as unknown[]
+        payload.aoJudgements = [...judgements, judgements[0], judgements[1]]
+      },
+    },
+    {
+      name: 'a fractional AO mark',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].mark = 5.5
+      },
+    },
+    {
+      name: 'a negative AO mark',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].mark = -1
+      },
+    },
+    {
+      name: 'a fractional AO maximum',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].maxMark = 7.5
+      },
+    },
+    {
+      name: 'a zero AO maximum',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].maxMark = 0
+      },
+    },
+    {
+      name: 'a blank AO level',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].level = '   '
+      },
+    },
+    {
+      name: 'a blank AO rationale',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].rationale = ''
+      },
+    },
+    {
+      name: 'no student evidence quotes for an AO',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].studentEvidenceQuotes = []
+      },
+    },
+    {
+      name: 'a blank student evidence quote',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].studentEvidenceQuotes = ['   ']
+      },
+    },
+    {
+      name: 'no rubric references for an AO',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].rubricReferences = []
+      },
+    },
+    {
+      name: 'a blank rubric reference',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].rubricReferences = ['  ']
+      },
+    },
+  ])('rejects a marking response with $name', async ({ mutate }) => {
+    const payload = validMarkingPayload()
+    mutate(payload)
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it('accepts a flagged 12-mark response with a reviewable AO allocation mismatch', async () => {
+    const payload = validMarkingPayload()
+    payload.aoJudgements = [
+      {
+        ao: 'AO1', mark: 2, maxMark: 3, level: 'Level 3', rationale: 'Knowledge.',
+        studentEvidenceQuotes: ['raises marginal cost'], rubricReferences: ['Table A'],
+      },
+      {
+        ao: 'AO2', mark: 4, maxMark: 5, level: 'Level 3', rationale: 'Analysis.',
+        studentEvidenceQuotes: ['raises marginal cost'], rubricReferences: ['Table A'],
+      },
+      {
+        ao: 'AO3', mark: 3, maxMark: 4, level: 'Level 3', rationale: 'Evaluation.',
+        studentEvidenceQuotes: ['depends on elasticity'], rubricReferences: ['Table B'],
+      },
+    ]
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const run = await createMarkingRun(markingRequest)
+
+    expect(run.needsReview).toBe(true)
+    expect(run.confidence).toBe('low')
+  })
+
+  it.each([
+    {
+      name: 'an AO mark above its component maximum',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].mark = 9
+      },
+    },
+    {
+      name: 'overlapping and incomplete AO coverage',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[1].ao = 'AO1'
+      },
+    },
+    {
+      name: 'AO marks that do not sum to the awarded mark',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].mark = 5
+      },
+    },
+    {
+      name: 'AO maxima that do not sum to the run maximum',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].maxMark = 7
+      },
+    },
+    {
+      name: 'a non-standard 12-mark AO allocation',
+      mutate: (payload: Record<string, unknown>) => {
+        payload.aoJudgements = [
+          {
+            ao: 'AO1', mark: 2, maxMark: 3, level: 'Level 3', rationale: 'Knowledge.',
+            studentEvidenceQuotes: ['raises marginal cost'], rubricReferences: ['Table A'],
+          },
+          {
+            ao: 'AO2', mark: 4, maxMark: 5, level: 'Level 3', rationale: 'Analysis.',
+            studentEvidenceQuotes: ['raises marginal cost'], rubricReferences: ['Table A'],
+          },
+          {
+            ao: 'AO3', mark: 3, maxMark: 4, level: 'Level 3', rationale: 'Evaluation.',
+            studentEvidenceQuotes: ['depends on elasticity'], rubricReferences: ['Table B'],
+          },
+        ]
+      },
+    },
+  ])('rejects unflagged $name', async ({ mutate }) => {
+    const payload = cleanTrustedMarkingPayload()
+    mutate(payload)
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(trustedMarkingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it('accepts a flagged arithmetic mismatch for teacher review', async () => {
+    const payload = validMarkingPayload()
+    ;(payload.aoJudgements as Record<string, unknown>[])[0].mark = 5
+    payload.consistencyIssues = [
+      'source requires review',
+      'AO marks do not sum to the overall awarded mark.',
+    ]
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const run = await createMarkingRun(markingRequest)
+
+    expect(run.needsReview).toBe(true)
+    expect(run.awardedMark).toBe(9)
+  })
+
+  it.each([
+    {
+      name: 'AO mark above its component maximum',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].mark = 9
+      },
+    },
+    {
+      name: 'overlapping and incomplete AO coverage',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[1].ao = 'AO1'
+      },
+    },
+    {
+      name: 'student quote outside the submitted Essay',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].studentEvidenceQuotes = [
+          'not present in the submitted Essay',
+        ]
+        ;(payload.evidence as Record<string, unknown>).studentQuotes = [
+          'also absent from the submitted Essay',
+        ]
+      },
+    },
+  ])('accepts flagged raw inconsistency: $name', async ({ name, mutate }) => {
+    const payload = validMarkingPayload()
+    mutate(payload)
+    payload.consistencyIssues = [
+      'source requires review',
+      `Flagged raw inconsistency: ${name}`,
+    ]
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const run = await createMarkingRun(markingRequest)
+
+    expect(run.needsReview).toBe(true)
+    expect(run.confidence).toBe('low')
+  })
+
+  it.each([
+    ['AO student evidence', 'ao'],
+    ['evidence-pass student quote', 'evidence'],
+  ])('rejects clean result with ungrounded %s', async (_name, location) => {
+    const payload = cleanTrustedMarkingPayload()
+    if (location === 'ao') {
+      ;(payload.aoJudgements as Record<string, unknown>[])[0].studentEvidenceQuotes = [
+        'not present in the submitted Essay',
+      ]
+    } else {
+      ;(payload.evidence as Record<string, unknown>).studentQuotes = [
+        'not present in the submitted Essay',
+      ]
+    }
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(trustedMarkingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it('accepts the exact 3/3/2 AO allocation for an 8-mark question', async () => {
+    const payload = validMarkingPayload()
+    payload.questionNumber = '2(a)'
+    ;(payload.provenance as Record<string, unknown>).questionNumber = '2(a)'
+    payload.awardedMark = 6
+    payload.maxMark = 8
+    payload.aoJudgements = [
+      {
+        ao: 'AO1', mark: 2, maxMark: 3, level: 'Point based', rationale: 'Knowledge.',
+        studentEvidenceQuotes: ['raises marginal cost'], rubricReferences: ['Question-specific guidance'],
+      },
+      {
+        ao: 'AO2', mark: 2, maxMark: 3, level: 'Point based', rationale: 'Analysis.',
+        studentEvidenceQuotes: ['raises marginal cost'], rubricReferences: ['Question-specific guidance'],
+      },
+      {
+        ao: 'AO3', mark: 2, maxMark: 2, level: 'Point based', rationale: 'Evaluation.',
+        studentEvidenceQuotes: ['depends on elasticity'], rubricReferences: ['Question-specific guidance'],
+      },
+    ]
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const run = await createMarkingRun({
+      ...markingRequest,
+      questionNumber: '2(a)',
+      sourceSnapshot: { ...markingRequest.sourceSnapshot, questionNumber: '2(a)' },
+    })
+
+    expect(run.awardedMark).toBe(6)
+    expect(run.aoJudgements.map(({ ao, maxMark }) => [ao, maxMark])).toEqual([
+      ['AO1', 3], ['AO2', 3], ['AO3', 2],
+    ])
+  })
+
+  it('accepts a clean trusted 8-mark result with exact 3/3/2 allocation', async () => {
+    const payload = cleanTrustedMarkingPayload()
+    payload.questionNumber = '2(a)'
+    ;(payload.provenance as Record<string, unknown>).questionNumber = '2(a)'
+    payload.awardedMark = 6
+    payload.maxMark = 8
+    payload.aoJudgements = [
+      {
+        ao: 'AO1', mark: 2, maxMark: 3, level: 'Point based', rationale: 'Knowledge.',
+        studentEvidenceQuotes: ['teacher-provided essay'],
+        rubricReferences: ['Question-specific guidance'],
+      },
+      {
+        ao: 'AO2', mark: 2, maxMark: 3, level: 'Point based', rationale: 'Analysis.',
+        studentEvidenceQuotes: ['teacher-provided essay'],
+        rubricReferences: ['Question-specific guidance'],
+      },
+      {
+        ao: 'AO3', mark: 2, maxMark: 2, level: 'Point based', rationale: 'Evaluation.',
+        studentEvidenceQuotes: ['teacher-provided essay'],
+        rubricReferences: ['Question-specific guidance'],
+      },
+    ]
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const run = await createMarkingRun({
+      ...trustedMarkingRequest,
+      questionNumber: '2(a)',
+      sourceSnapshot: {
+        ...trustedMarkingRequest.sourceSnapshot,
+        questionNumber: '2(a)',
+      },
+    })
+
+    expect(run.needsReview).toBe(false)
+    expect(run.awardedMark).toBe(6)
+  })
+
+  it.each([
+    {
+      name: 'a clean result whose final confidence differs from model review confidence',
+      mutate: (payload: Record<string, unknown>) => {
+        payload.needsReview = false
+        payload.confidence = 'medium'
+        payload.consistencyIssues = []
+        payload.modelReview = { isConsistent: true, issues: [], confidence: 'high' }
+      },
+    },
+    {
+      name: 'an inconsistent model review claimed as review-free',
+      mutate: (payload: Record<string, unknown>) => {
+        payload.needsReview = false
+        payload.confidence = 'medium'
+        payload.consistencyIssues = []
+      },
+    },
+    {
+      name: 'review required without low final confidence',
+      mutate: (payload: Record<string, unknown>) => { payload.confidence = 'medium' },
+    },
+    {
+      name: 'review required without a consistency issue',
+      mutate: (payload: Record<string, unknown>) => { payload.consistencyIssues = [] },
+    },
+    {
+      name: 'a model review issue omitted from consistency issues',
+      mutate: (payload: Record<string, unknown>) => {
+        payload.consistencyIssues = ['a different issue']
+      },
+    },
+  ])('rejects a marking response with $name', async ({ mutate }) => {
+    const payload = validMarkingPayload()
+    mutate(payload)
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it('accepts a fully consistent review-free result', async () => {
+    const payload = cleanTrustedMarkingPayload()
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const run = await createMarkingRun(trustedMarkingRequest)
+
+    expect(run.needsReview).toBe(false)
+    expect(run.confidence).toBe('high')
+  })
+
+  it.each([
+    {
+      name: 'an unverified source',
+      request: markingRequest,
+      prepare: (payload: Record<string, unknown>) => {
+        const provenance = payload.provenance as Record<string, unknown>
+        provenance.sourceVerificationStatus = 'unverified'
+        provenance.sourceConfirmation = true
+      },
+    },
+    {
+      name: 'a low-confidence source',
+      request: {
+        ...trustedMarkingRequest,
+        sourceSnapshot: { ...trustedMarkingRequest.sourceSnapshot, confidence: 0.5 },
+      },
+      prepare: (payload: Record<string, unknown>) => {
+        ;(payload.provenance as Record<string, unknown>).sourceConfidence = 0.5
+      },
+    },
+  ])('rejects a clean response for $name', async ({ request, prepare }) => {
+    const payload = cleanTrustedMarkingPayload()
+    prepare(payload)
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(request)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it('rejects a response bound to a different Essay SHA-256', async () => {
+    const payload = validMarkingPayload()
+    ;(payload.provenance as Record<string, unknown>).essaySha256 = OTHER_ESSAY_SHA256
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
+  it('fails closed before requesting a result when Web Crypto is unavailable', async () => {
+    vi.stubGlobal('crypto', {})
+
+    await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('accepts a model contradiction only when the final result flags it for review', async () => {
+    const payload = validMarkingPayload()
+    payload.modelReview = {
+      isConsistent: true,
+      issues: ['The raw review contains a contradictory issue.'],
+      confidence: 'medium',
+    }
+    payload.consistencyIssues = ['The raw review contains a contradictory issue.']
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const run = await createMarkingRun(markingRequest)
+
+    expect(run.needsReview).toBe(true)
+    expect(run.confidence).toBe('low')
+  })
+
+  it.each([
+    ['QP digest', 'qpSha256', 'e'.repeat(64)],
+    ['MS digest', 'msSha256', 'f'.repeat(64)],
+    ['parser version', 'parserVersion', 'economics-source-v2'],
+    ['verification status', 'sourceVerificationStatus', 'verified'],
+    ['source confidence', 'sourceConfidence', 0.5],
+    ['source confirmation', 'sourceConfirmation', false],
+    ['strategy version', 'strategyVersion', 'economics-essay-v2'],
+    ['OCR status', 'ocrStatus', 'confirmed'],
+  ])('rejects response provenance whose %s differs from the marking request', async (
+    _name,
+    field,
+    value,
+  ) => {
+    const payload = validMarkingPayload()
+    ;(payload.provenance as Record<string, unknown>)[field] = value
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(markingRequest)).rejects.toEqual(
+      expect.objectContaining({ code: 'invalid_response' }),
+    )
+  })
+
   it('parses the exact append-only teacher review response', async () => {
     fetchMock.mockResolvedValue(
       new Response(
@@ -829,10 +1352,15 @@ describe('Economics API client', () => {
     )
     vi.stubGlobal('fetch', fetchMock)
 
-    const review = await submitTeacherReview('run-1', {
-      teacherMark: 10,
-      reason: 'Best-fit judgement after checking evaluation depth.',
-    })
+    const exactEssay = '  The exact essay remains bound to this immutable run.\n'
+    const review = await submitTeacherReview(
+      'run-1',
+      {
+        teacherMark: 10,
+        reason: 'Best-fit judgement after checking evaluation depth.',
+      },
+      exactEssay,
+    )
 
     expect(review).toMatchObject({ sequence: 1, teacherMark: 10, runId: 'run-1' })
     expect(fetchMock).toHaveBeenCalledWith(
@@ -842,6 +1370,7 @@ describe('Economics API client', () => {
         body: JSON.stringify({
           teacherMark: 10,
           reason: 'Best-fit judgement after checking evaluation depth.',
+          essayText: exactEssay,
         }),
       }),
     )
