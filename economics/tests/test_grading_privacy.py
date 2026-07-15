@@ -160,6 +160,16 @@ def test_overlapping_candidates_do_not_duplicate_shared_authored_characters():
     assert reconstructs_complete_essay(essay_text, evidence) is False
 
 
+def test_ineligible_longest_match_does_not_hide_isolated_short_prefix():
+    essay_text = "q!123456789abcdefghi"
+    assert len(essay_text) == 20
+    evidence = _evidence(
+        claims=("[q!Z]", "!123456789abcdefghi")
+    )
+
+    assert reconstructs_complete_essay(essay_text, evidence) is True
+
+
 def test_arbitrary_wrapper_cannot_hide_complete_essay_in_model_version():
     essay_text = "abcdefghijklmnopqrst"
     grade = _grade(model_version=f"PREFIX {essay_text} SUFFIX")

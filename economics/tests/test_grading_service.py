@@ -1515,6 +1515,37 @@ def test_overlapping_embedded_candidates_are_rejected_in_evidence_pass():
     assert [call[0] for call in client.calls] == ["evidence"]
 
 
+def test_isolated_short_prefix_hidden_by_longest_match_is_rejected():
+    essay_text = "q!123456789abcdefghi"
+    evidence = _evidence().model_copy(
+        update={
+            "claims": ("[q!Z]", "!123456789abcdefghi"),
+            "analysis_chains": (),
+            "contextual_application": (),
+            "evaluation": (),
+            "judgement": (),
+            "diagram_references": (),
+            "student_quotes": ("!123456789abcdefghi",),
+        }
+    )
+    client = FakeStructuredModelClient(
+        {
+            "evidence": evidence,
+            "rubric": _rubric(),
+            "review": _review(),
+        }
+    )
+
+    with pytest.raises(GradingModelOutputError, match="complete essay"):
+        GradingService(client).grade(
+            _source_pack(),
+            essay_text,
+            "teacher-strategy-v3",
+        )
+
+    assert [call[0] for call in client.calls] == ["evidence"]
+
+
 def test_arbitrary_level_fields_cannot_reconstruct_shortest_essay():
     essay_text = "abcdefghijKLMNOPQRST"
     evidence = _evidence().model_copy(

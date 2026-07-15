@@ -252,22 +252,29 @@ def _iter_embedded_essay_spans(
     character_deltas = [0] * (len(value) + 1)
     edge_deltas = [0] * len(value)
     for index, match_length in enumerate(longest_prefix_matches):
-        end = index + match_length
-        short_match_is_isolated = (
-            match_length > 0
-            and (index == 0 or not value[index - 1].isalnum())
-            and (end == len(value) or not value[end].isalnum())
-        )
-        # One- to three-character shards must be complete authored tokens. Longer
-        # matches carry enough adjacency to identify them even inside prose.
-        if match_length < 4 and not short_match_is_isolated:
-            continue
+        eligible_lengths: list[int] = []
+        # Longer matches carry enough adjacency to identify them inside prose.
+        if match_length >= 4:
+            eligible_lengths.append(match_length)
 
-        character_deltas[index] += 1
-        character_deltas[end] -= 1
-        if match_length > 1:
-            edge_deltas[index] += 1
-            edge_deltas[end - 1] -= 1
+        # A longest short match can have an ineligible end while one of its
+        # prefixes is a complete authored token, so check each bounded prefix.
+        start_is_token_boundary = (
+            index == 0 or not value[index - 1].isalnum()
+        )
+        if start_is_token_boundary:
+            for short_length in range(1, min(3, match_length) + 1):
+                end = index + short_length
+                if end == len(value) or not value[end].isalnum():
+                    eligible_lengths.append(short_length)
+
+        for eligible_length in eligible_lengths:
+            end = index + eligible_length
+            character_deltas[index] += 1
+            character_deltas[end] -= 1
+            if eligible_length > 1:
+                edge_deltas[index] += 1
+                edge_deltas[end - 1] -= 1
 
     active_characters = [False] * len(value)
     coverage = 0
