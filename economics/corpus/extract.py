@@ -10,7 +10,7 @@ from typing import Mapping, Sequence, Union
 import pymupdf
 
 
-PARSER_VERSION = "economics-source-v2"
+PARSER_VERSION = "economics-source-v3"
 
 _FULL_SUBPART_HEADER = re.compile(
     r"^(?P<number>[1-9][0-9]*)\s*\(\s*(?P<part>[a-z])\s*\)\s*$",
@@ -57,20 +57,33 @@ class ExtractedBlock:
 @dataclass
 class _BlockBuilder:
     fragments: list[str] = field(default_factory=list)
-    pages: list[int] = field(default_factory=list)
+    fragment_pages: list[int] = field(default_factory=list)
 
     def append(self, line: str, page_number: int) -> None:
         cleaned = line.strip()
         if not cleaned:
             return
         self.fragments.append(cleaned)
-        if page_number not in self.pages:
-            self.pages.append(page_number)
+        self.fragment_pages.append(page_number)
 
-    def build(self) -> ExtractedBlock:
+    def build(self, *, through_last_mark: bool = False) -> ExtractedBlock:
+        fragments = list(self.fragments)
+        fragment_pages = list(self.fragment_pages)
+        if through_last_mark:
+            last_mark_fragment: int | None = None
+            last_mark_end: int | None = None
+            for position, fragment in enumerate(fragments):
+                matches = tuple(_MAX_MARK.finditer(fragment))
+                if matches:
+                    last_mark_fragment = position
+                    last_mark_end = matches[-1].end()
+            if last_mark_fragment is not None and last_mark_end is not None:
+                fragments = fragments[: last_mark_fragment + 1]
+                fragment_pages = fragment_pages[: last_mark_fragment + 1]
+                fragments[-1] = fragments[-1][:last_mark_end].rstrip()
         return ExtractedBlock(
-            text="\n".join(self.fragments).strip(),
-            pages=tuple(sorted(self.pages)),
+            text="\n".join(fragments).strip(),
+            pages=tuple(sorted(set(fragment_pages))),
         )
 
 
@@ -207,14 +220,7 @@ def _parse_pages(pages: PageTexts, *, mark_scheme: bool) -> dict[str, ExtractedB
     for key in sorted(builders, key=_question_sort_key):
         if not builders[key].fragments:
             continue
-        block = builders[key].build()
-        if not mark_scheme:
-            mark = _MAX_MARK.search(block.text)
-            if mark is not None:
-                block = ExtractedBlock(
-                    text=block.text[: mark.end()].rstrip(),
-                    pages=block.pages,
-                )
+        block = builders[key].build(through_last_mark=not mark_scheme)
         blocks[key] = block
     return blocks
 

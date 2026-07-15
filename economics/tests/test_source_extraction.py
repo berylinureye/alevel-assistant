@@ -126,6 +126,36 @@ Permission to reproduce third-party material has been sought.
     assert "Permission to reproduce" not in blocks["3(b)"]
 
 
+def test_question_block_keeps_content_through_its_last_bracketed_mark():
+    blocks = extract_question_blocks(
+        """6
+Discuss the first invented effect. [4]
+Then assess the combined outcome using a second argument. [8]
+Footer text that is not part of the question.
+"""
+    )
+
+    assert blocks["6"] == (
+        "6\n"
+        "Discuss the first invented effect. [4]\n"
+        "Then assess the combined outcome using a second argument. [8]"
+    )
+
+
+def test_question_block_pages_exclude_pages_containing_only_trimmed_boilerplate():
+    blocks = extract_question_blocks_by_page(
+        {
+            4: "6\nDiscuss the first invented effect. [4]",
+            5: "Then assess the combined outcome. [8]",
+            6: "Permission to reproduce third-party material has been sought.",
+        }
+    )
+
+    assert blocks["6"].pages == (4, 5)
+    assert blocks["6"].text.endswith("combined outcome. [8]")
+    assert "Permission to reproduce" not in blocks["6"].text
+
+
 def test_economics_mark_scheme_blocks_merge_repeated_pages_without_collision(
     mark_scheme_text,
 ):
@@ -420,11 +450,12 @@ def test_changed_parser_evidence_resets_manual_review_status(tmp_path, monkeypat
     )
     first = repository.index_asset(asset)[0]
     repository.save(replace(first, verification_status="verified"))
-    monkeypatch.setattr(repository_module, "PARSER_VERSION", "economics-source-v2")
+    next_parser_version = f"{PARSER_VERSION}-changed"
+    monkeypatch.setattr(repository_module, "PARSER_VERSION", next_parser_version)
 
     returned = repository.index_asset(asset)
 
-    assert returned[0].parser_version == "economics-source-v2"
+    assert returned[0].parser_version == next_parser_version
     assert returned[0].verification_status == "unverified"
 
 
