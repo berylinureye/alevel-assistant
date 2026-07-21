@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+import os
 import re
 from typing import Any
+
+from openai import OpenAI
 
 from economics.grading.models import GradingStage, ResponseModel
 from economics.grading.service import GradingModelOutputError
@@ -61,8 +65,26 @@ class OpenAIStructuredModelClient:
         return parsed
 
 
+def openai_client_from_environment(
+    environ: Mapping[str, str] | None = None,
+) -> OpenAIStructuredModelClient | None:
+    """Build the official client only when a local API key is configured."""
+
+    values = os.environ if environ is None else environ
+    api_key = values.get("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return None
+    model = values.get(
+        "ECONOMICS_OPENAI_MODEL",
+        DEFAULT_ECONOMICS_OPENAI_MODEL,
+    ).strip() or DEFAULT_ECONOMICS_OPENAI_MODEL
+    sdk = OpenAI(api_key=api_key, max_retries=0)
+    return OpenAIStructuredModelClient(sdk, model=model)
+
+
 __all__ = [
     "DEFAULT_ECONOMICS_OPENAI_MODEL",
     "DEFAULT_OPENAI_TIMEOUT_SECONDS",
     "OpenAIStructuredModelClient",
+    "openai_client_from_environment",
 ]

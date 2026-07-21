@@ -14,6 +14,7 @@ from .prompts import PROMPT_VERSION
 from .openai_client import (
     DEFAULT_ECONOMICS_OPENAI_MODEL,
     OpenAIStructuredModelClient,
+    openai_client_from_environment,
 )
 from .service import (
     MAX_ESSAY_CHARS,
@@ -36,6 +37,7 @@ __all__ = [
     "MIN_ESSAY_CHARS",
     "OverallJudgement",
     "OpenAIStructuredModelClient",
+    "openai_client_from_environment",
     "PROMPT_VERSION",
     "ReviewOutput",
     "RubricOutput",

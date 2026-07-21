@@ -5,7 +5,10 @@ from dataclasses import dataclass
 import pytest
 
 from economics.grading.models import EvidenceOutput
-from economics.grading.openai_client import OpenAIStructuredModelClient
+from economics.grading.openai_client import (
+    OpenAIStructuredModelClient,
+    openai_client_from_environment,
+)
 from economics.grading.service import GradingModelOutputError
 
 
@@ -89,3 +92,32 @@ def test_openai_client_does_not_swallow_provider_exception():
 
     with pytest.raises(RuntimeError, match="provider secret detail"):
         client.generate("evidence", "private essay", EvidenceOutput)
+
+
+def test_environment_factory_returns_none_without_key(monkeypatch):
+    monkeypatch.setattr(
+        "economics.grading.openai_client.OpenAI", lambda **kwargs: None
+    )
+
+    assert openai_client_from_environment({}) is None
+    assert openai_client_from_environment({"OPENAI_API_KEY": "   "}) is None
+
+
+def test_environment_factory_uses_key_and_configured_model(monkeypatch):
+    constructed: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs: object) -> FakeOpenAI:
+        constructed.append(kwargs)
+        return FakeOpenAI(_evidence())
+
+    monkeypatch.setattr("economics.grading.openai_client.OpenAI", fake_openai)
+    client = openai_client_from_environment(
+        {
+            "OPENAI_API_KEY": "local-test-key",
+            "ECONOMICS_OPENAI_MODEL": "gpt-5.6-luna",
+        }
+    )
+
+    assert client is not None
+    assert client.model_version == "gpt-5.6-luna"
+    assert constructed == [{"api_key": "local-test-key", "max_retries": 0}]
