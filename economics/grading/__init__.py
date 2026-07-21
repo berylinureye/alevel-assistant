@@ -11,6 +11,10 @@ from .models import (
     StructuredModelClient,
 )
 from .prompts import PROMPT_VERSION
+from .openai_client import (
+    DEFAULT_ECONOMICS_OPENAI_MODEL,
+    OpenAIStructuredModelClient,
+)
 from .service import (
     MAX_ESSAY_CHARS,
     MIN_ESSAY_CHARS,
@@ -21,6 +25,7 @@ from .service import (
 
 __all__ = [
     "AOJudgement",
+    "DEFAULT_ECONOMICS_OPENAI_MODEL",
     "EssayGrade",
     "EvidenceOutput",
     "GradeProvenance",
@@ -30,6 +35,7 @@ __all__ = [
     "MAX_ESSAY_CHARS",
     "MIN_ESSAY_CHARS",
     "OverallJudgement",
+    "OpenAIStructuredModelClient",
     "PROMPT_VERSION",
     "ReviewOutput",
     "RubricOutput",
