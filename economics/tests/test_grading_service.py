@@ -833,6 +833,7 @@ def test_missing_source_pack_is_refused_without_model_calls():
         "x" * (MIN_ESSAY_CHARS - 1),
         "x" * (MAX_ESSAY_CHARS + 1),
     ],
+    ids=("none", "integer", "whitespace", "too-short", "too-long"),
 )
 def test_essay_type_and_bounds_are_checked_before_model_calls(essay_text: Any):
     client = FakeStructuredModelClient()

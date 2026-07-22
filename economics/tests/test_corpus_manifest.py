@@ -613,7 +613,7 @@ def test_download_never_accepts_a_symlink_as_an_existing_pdf(tmp_path, monkeypat
     outside_pdf.write_bytes(PDF_BYTES)
     destination = candidate.local_path(tmp_path)
     destination.parent.mkdir(parents=True)
-    destination.symlink_to(outside_pdf)
+    _symlink_or_skip(destination, outside_pdf)
 
     def fail_urlopen(request, *, timeout):
         raise HTTPError(request.full_url, 404, "missing", {}, None)

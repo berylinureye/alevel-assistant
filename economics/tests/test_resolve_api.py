@@ -433,11 +433,7 @@ def test_resolve_bounds_query_length_without_echoing_the_input(tmp_path):
 
 
 def test_standalone_app_exposes_only_the_economics_product_routes():
-    route_paths = {
-        route.path
-        for route in standalone_app.routes
-        if route.path not in {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
-    }
+    route_paths = set(standalone_app.openapi()["paths"])
 
     assert route_paths == {
         "/api/v1/economics/papers/resolve",
@@ -445,4 +441,4 @@ def test_standalone_app_exposes_only_the_economics_product_routes():
         "/api/v1/economics/marking-runs/{run_id}",
         "/api/v1/economics/marking-runs/{run_id}/teacher-review",
     }
-    assert all("math" not in route.path.lower() for route in standalone_app.routes)
+    assert all("math" not in path.lower() for path in route_paths)
