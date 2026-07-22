@@ -230,6 +230,57 @@ def test_page_aware_extraction_uses_one_based_pages_and_merges_repeated_blocks()
     assert "Accept any valid response" in mark_blocks["2(a)"].text
 
 
+def test_paper_4_question_blocks_keep_main_number_across_pages():
+    pages = {
+        2: (
+            "2\n9708/42/F/M/23\nSection A\nAnswer all parts of Question 1.\n"
+            "1\nIncreasing public sector debt is a good policy\n"
+            "A data-response passage continues on this page."
+        ),
+        3: (
+            "3\n9708/42/F/M/23\n"
+            "(a) State what is meant by a recession.\n[3]\n"
+            "(b) Analyse why governments borrow.\n[5]\n"
+            "Section B\nAnswer one question.\nEITHER\n"
+            "2\nThe use of air travel leads to market failure caused by negative externalities.\n"
+            "With the help of a diagram, assess government intervention.\n[20]"
+        ),
+    }
+
+    blocks = extract_question_blocks_by_page(pages)
+
+    assert set(blocks) == {"1(a)", "1(b)", "2"}
+    assert blocks["1(a)"].pages == (3,)
+    assert "recession" in blocks["1(a)"].text
+    assert "air travel" in blocks["2"].text
+
+
+def test_paper_4_mark_scheme_blocks_accept_standalone_and_repeated_main_headers():
+    pages = {
+        3: (
+            "9708/42\nPage 3 of 15\nSocial Science-Specific Marking Principles\n"
+            "1\nComponents using point-based marking:\nGeneric guidance only."
+        ),
+        9: (
+            "9708/42\nPage 9 of 15\nQuestion\nAnswer\nMarks\nEITHER\n"
+            "2\nThe use of air travel leads to market failure.\n"
+            "Indicative content\nFirst answer block."
+        ),
+        10: (
+            "9708/42\nPage 10 of 15\nQuestion\nAnswer\nMarks\n"
+            "2\nAO3 Evaluation\nAdditional Guidance\nSecond answer block.\n"
+            "14\nAO3 Evaluation\n6"
+        ),
+    }
+
+    blocks = extract_mark_scheme_blocks_by_page(pages)
+
+    assert set(blocks) == {"2"}
+    assert blocks["2"].pages == (9, 10)
+    assert "First answer block" in blocks["2"].text
+    assert "Second answer block" in blocks["2"].text
+
+
 def test_mark_scheme_ignores_inline_references_and_next_question_page_preamble():
     pages = {
         4: "4(b) is only a generic example reference.",

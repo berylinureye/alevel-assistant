@@ -190,9 +190,41 @@ def _pack_from_row(row: sqlite3.Row) -> QuestionSourcePack:
 
 def _is_real_directory(path: Path) -> bool:
     try:
-        return stat.S_ISDIR(path.lstat().st_mode)
+        metadata = path.lstat()
+        reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        attributes = getattr(metadata, "st_file_attributes", 0)
+        return stat.S_ISDIR(metadata.st_mode) and not attributes & reparse_point
     except OSError:
         return False
+
+
+def _read_windows_snapshot(path: Path) -> bytes:
+    """Read a regular non-reparse file from its handle on Windows."""
+
+    try:
+        before = path.lstat()
+        reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        attributes = getattr(before, "st_file_attributes", 0)
+        if not stat.S_ISREG(before.st_mode) or attributes & reparse_point:
+            raise ValueError("unsafe non-regular corpus asset")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        file_fd = os.open(path, flags)
+        try:
+            opened = os.fstat(file_fd)
+            if not stat.S_ISREG(opened.st_mode):
+                raise ValueError("unsafe non-regular corpus asset")
+            if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
+                raise ValueError("corpus asset changed while opening")
+            with os.fdopen(file_fd, "rb", closefd=True) as handle:
+                file_fd = -1
+                return handle.read(_MAX_PDF_BYTES + 1)
+        finally:
+            if file_fd >= 0:
+                os.close(file_fd)
+    except ValueError:
+        raise
+    except OSError as exc:
+        raise ValueError("unsafe, missing, or symlinked corpus asset") from exc
 
 
 def _canonical_asset_layout(
@@ -249,7 +281,14 @@ def _read_nofollow_snapshot(
         or not hasattr(os, "O_DIRECTORY")
         or os.open not in os.supports_dir_fd
     ):
-        raise RuntimeError("secure no-follow corpus access is unavailable")
+        if os.name != "nt":
+            raise RuntimeError("secure no-follow corpus access is unavailable")
+        snapshot = _read_windows_snapshot(year_path / filename)
+        if len(snapshot) > _MAX_PDF_BYTES:
+            raise ValueError("corpus PDF exceeds the maximum supported size")
+        if not snapshot.startswith(b"%PDF-"):
+            raise ValueError("corpus asset is not a PDF")
+        return snapshot
 
     directory_flags = (
         os.O_RDONLY

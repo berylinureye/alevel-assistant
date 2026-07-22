@@ -10,7 +10,7 @@ from typing import Mapping, Sequence, Union
 import pymupdf
 
 
-PARSER_VERSION = "economics-source-v4"
+PARSER_VERSION = "economics-source-v5"
 
 _FULL_SUBPART_HEADER = re.compile(
     r"^(?P<number>[1-9][0-9]*)\s*\(\s*(?P<part>[a-z])\s*\)\s*$",
@@ -27,6 +27,8 @@ _QUESTION_START = re.compile(
     r"using|with reference)\b",
     re.IGNORECASE,
 )
+_PROSE_WORD = re.compile(r"[A-Za-z][A-Za-z'-]*")
+_PAPER_CODE_LINE = re.compile(r"^[0-9]{4}/[0-9]{2}(?:/[A-Z]/[A-Z]/[0-9]{2})?$")
 _MAX_MARK = re.compile(r"\[\s*(?P<mark>[1-9][0-9]?)\s*\]")
 _MARK_SCHEME_MAX_MARK = re.compile(
     r"(?:^|\n)\s*(?:Marks?\s*)?(?P<mark>[1-9][0-9]?)\s*(?:\n|$)",
@@ -120,6 +122,36 @@ def _next_line(lines: list[str], position: int) -> str | None:
     return lines[position + 1] if position + 1 < len(lines) else None
 
 
+def _is_standalone_question_header(
+    lines: list[str], position: int, *, mark_scheme: bool
+) -> bool:
+    line = lines[position]
+    header = _MAIN_HEADER.fullmatch(line)
+    following = _next_line(lines, position)
+    if header is None or following is None:
+        return False
+    if _PAPER_CODE_LINE.fullmatch(following) is not None:
+        return False
+    if not mark_scheme and _SPLIT_SUBPART_HEADER.fullmatch(following) is not None:
+        return True
+    if len(_PROSE_WORD.findall(following)) < 2:
+        return False
+    if mark_scheme:
+        table_labels = {item.lower() for item in lines[:position]}
+        if not {"question", "answer", "marks"}.issubset(table_labels):
+            return False
+        for earlier in range(position):
+            earlier_following = _next_line(lines, earlier)
+            if (
+                _MAIN_HEADER.fullmatch(lines[earlier]) is not None
+                and earlier_following is not None
+                and len(_PROSE_WORD.findall(earlier_following)) >= 2
+            ):
+                return False
+        return True
+    return True
+
+
 def _page_has_question_header(
     lines: list[str],
     *,
@@ -131,14 +163,10 @@ def _page_has_question_header(
             return True
         if mark_scheme:
             continue
-        main_header = _MAIN_HEADER.fullmatch(line)
-        following = _next_line(lines, position)
-        if main_header is not None and following is not None:
-            if (
-                _SPLIT_SUBPART_HEADER.fullmatch(following) is not None
-                or _QUESTION_START.match(following) is not None
-            ):
-                return True
+        if _is_standalone_question_header(
+            lines, position, mark_scheme=mark_scheme
+        ):
+            return True
         if (
             current_main is not None
             and _SPLIT_SUBPART_HEADER.fullmatch(line) is not None
@@ -174,35 +202,24 @@ def _parse_pages(pages: PageTexts, *, mark_scheme: bool) -> dict[str, ExtractedB
                 )
                 continue
 
-            if not mark_scheme:
-                main_header = _MAIN_HEADER.fullmatch(line)
-                if main_header is not None:
+            main_header = _MAIN_HEADER.fullmatch(line)
+            if main_header is not None:
+                if _is_standalone_question_header(
+                    lines, position, mark_scheme=mark_scheme
+                ):
                     number = str(int(main_header.group("number")))
-                    following = _next_line(lines, position)
-                    split_follows = (
-                        following is not None
-                        and _SPLIT_SUBPART_HEADER.fullmatch(following) is not None
+                    current_main = number
+                    current_key = number
+                    pending_main_line = None
+                    builders.setdefault(current_key, _BlockBuilder()).append(
+                        line, page_number
                     )
-                    question_follows = (
-                        following is not None
-                        and _QUESTION_START.match(following) is not None
-                    )
-                    if split_follows:
-                        current_main = number
-                        current_key = None
-                        pending_main_line = line
-                        continue
-                    if question_follows:
-                        current_main = number
-                        current_key = number
-                        pending_main_line = None
-                        builders.setdefault(current_key, _BlockBuilder()).append(
-                            line, page_number
-                        )
-                        continue
+                    continue
 
+            if not mark_scheme:
                 split_header = _SPLIT_SUBPART_HEADER.fullmatch(line)
                 if split_header is not None and current_main is not None:
+                    builders.pop(current_main, None)
                     part = split_header.group("part").lower()
                     current_key = f"{current_main}({part})"
                     builder = builders.setdefault(current_key, _BlockBuilder())
