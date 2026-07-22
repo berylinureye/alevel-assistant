@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
@@ -13,6 +14,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from economics.corpus.config import DEFAULT_DOWNLOAD_ROOT
 from economics.corpus.repository import CorpusRepository
 from economics.grading.service import GradingService
+from economics.grading.openai_client import openai_client_from_environment
 from economics.persistence import MarkingRunStore
 
 from .routes import ResolveApiError, router
@@ -26,6 +28,8 @@ DEFAULT_RUN_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "economics.
 DEFAULT_DB_PATH = DEFAULT_SOURCE_DB_PATH
 MAX_REQUEST_BODY_BYTES = 128 * 1024
 MAX_REQUEST_BODY_MESSAGES = 1_024
+_UNSET = object()
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _default_repository() -> CorpusRepository:
@@ -37,6 +41,12 @@ def _default_repository() -> CorpusRepository:
 
 def _default_run_store() -> MarkingRunStore:
     return MarkingRunStore(DEFAULT_RUN_DB_PATH)
+
+
+def _default_grading_service() -> GradingService | None:
+    load_dotenv(_REPOSITORY_ROOT / ".env", override=False)
+    client = openai_client_from_environment()
+    return None if client is None else GradingService(client)
 
 
 def _json_error(response: ErrorResponse, status_code: int) -> JSONResponse:
@@ -236,10 +246,14 @@ async def _validation_error_handler(
 
 def create_app(
     repository: CorpusRepository | None = None,
-    grading_service: GradingService | None = None,
+    grading_service: GradingService | None | object = _UNSET,
     run_store: MarkingRunStore | None = None,
 ) -> FastAPI:
     """Create an isolated app with optional deterministic repository injection."""
+
+    configured_grading_service = (
+        _default_grading_service() if grading_service is _UNSET else grading_service
+    )
 
     application = FastAPI(
         title="A-Level Economics Assistant API",
@@ -251,7 +265,7 @@ def create_app(
     )
     application.state.economics_repository = repository
     application.state.economics_repository_factory = _default_repository
-    application.state.economics_grading_service = grading_service
+    application.state.economics_grading_service = configured_grading_service
     application.state.economics_run_store = run_store
     application.state.economics_run_store_factory = _default_run_store
 

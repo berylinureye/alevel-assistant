@@ -51,7 +51,18 @@ cd economics/frontend && npm test && npm run build
 ```
 
 The frontend development server binds to `127.0.0.1` by default. Set
-`ECONOMICS_DEV_HOST` explicitly only when LAN access is intended. The standalone
-API deliberately returns a structured `503 model_not_configured` until a real
-Economics grading service is injected; tests and local acceptance checks use a
-deterministic fake model and never call a paid provider.
+`ECONOMICS_DEV_HOST` explicitly only when LAN access is intended.
+
+## OpenAI grading configuration
+
+Create a repository-root `.env` file (never commit it):
+
+```env
+OPENAI_API_KEY=
+ECONOMICS_OPENAI_MODEL=gpt-5.6-luna
+```
+
+Paste the local API key after `OPENAI_API_KEY=` and restart the Economics API.
+If the key is absent, source resolution remains available but grading returns
+`503 model_not_configured`. Automated tests use fake clients and do not make
+paid OpenAI requests.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -34,6 +35,9 @@ from economics.persistence import (
     MarkingRunValidationError,
     TeacherReviewValidationError,
 )
+
+
+app_module = importlib.import_module("economics.api.app")
 
 
 PAPER_CODE = PaperCode.parse("9708/22/M/J/24")
@@ -616,6 +620,37 @@ class RecordingGradingService:
             ),
             provenance=provenance,
         )
+
+
+def test_default_app_has_no_model_when_environment_factory_returns_none(monkeypatch):
+    monkeypatch.setattr(app_module, "_default_grading_service", lambda: None)
+
+    application = create_app()
+
+    assert application.state.economics_grading_service is None
+
+
+def test_default_app_uses_environment_backed_grading_service(monkeypatch):
+    service = RecordingGradingService()
+    monkeypatch.setattr(app_module, "_default_grading_service", lambda: service)
+
+    application = create_app()
+
+    assert application.state.economics_grading_service is service
+
+
+def test_explicit_none_does_not_consult_environment_grading_factory(monkeypatch):
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        app_module,
+        "_default_grading_service",
+        lambda: calls.append(True),
+    )
+
+    application = create_app(grading_service=None)
+
+    assert application.state.economics_grading_service is None
+    assert calls == []
 
 
 def _repository(tmp_path: Path) -> CorpusRepository:
@@ -1406,6 +1441,26 @@ def test_grading_failures_use_safe_exact_errors(tmp_path, error, status, code):
     assert response.status_code == status
     assert response.json()["error"]["code"] == code
     assert "secret" not in response.text
+
+
+def test_provider_failure_does_not_expose_credentials_or_essay_text(tmp_path):
+    service = RecordingGradingService(RuntimeError("sk-secret private essay"))
+    client, _repository_value, _service, _store_value = _api_client(
+        tmp_path, service=service
+    )
+
+    response = _create_run(client)
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "error": {
+            "code": "grading_model_failed",
+            "message": "The Economics grading model failed.",
+            "details": {},
+        }
+    }
+    assert "sk-secret" not in response.text
+    assert "private essay" not in response.text
 
 
 def test_content_length_guard_rejects_oversized_requests_before_grading(tmp_path):
