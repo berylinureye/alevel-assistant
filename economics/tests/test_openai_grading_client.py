@@ -121,3 +121,56 @@ def test_environment_factory_uses_key_and_configured_model(monkeypatch):
     assert client is not None
     assert client.model_version == "gpt-5.6-luna"
     assert constructed == [{"api_key": "local-test-key", "max_retries": 0}]
+
+
+def test_environment_factory_forwards_https_relay_base_url(monkeypatch):
+    constructed: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs: object) -> FakeOpenAI:
+        constructed.append(kwargs)
+        return FakeOpenAI(_evidence())
+
+    monkeypatch.setattr("economics.grading.openai_client.OpenAI", fake_openai)
+    client = openai_client_from_environment(
+        {
+            "OPENAI_API_KEY": "relay-test-key",
+            "ECONOMICS_OPENAI_BASE_URL": "  https://api.viviai.cc/v1  ",
+            "ECONOMICS_OPENAI_MODEL": "gpt-5.6-luna",
+        }
+    )
+
+    assert client is not None
+    assert constructed == [
+        {
+            "api_key": "relay-test-key",
+            "max_retries": 0,
+            "base_url": "https://api.viviai.cc/v1",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    (
+        "http://api.viviai.cc/v1",
+        "api.viviai.cc/v1",
+        "https://user:pass@api.viviai.cc/v1",
+        "https://api.viviai.cc/v1?token=secret",
+        "https://api.viviai.cc/v1#fragment",
+    ),
+)
+def test_environment_factory_rejects_unsafe_relay_base_url(
+    monkeypatch, base_url: str
+):
+    monkeypatch.setattr(
+        "economics.grading.openai_client.OpenAI",
+        lambda **kwargs: FakeOpenAI(_evidence()),
+    )
+
+    with pytest.raises(ValueError, match="base URL"):
+        openai_client_from_environment(
+            {
+                "OPENAI_API_KEY": "relay-test-key",
+                "ECONOMICS_OPENAI_BASE_URL": base_url,
+            }
+        )

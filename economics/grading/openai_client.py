@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import os
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from openai import OpenAI
 
@@ -65,6 +66,24 @@ class OpenAIStructuredModelClient:
         return parsed
 
 
+def _validated_base_url(raw_value: str) -> str | None:
+    value = raw_value.strip()
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme != "https"
+        or not parsed.netloc
+        or parsed.hostname is None
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("OpenAI base URL must be a safe absolute HTTPS URL")
+    return value.rstrip("/")
+
+
 def openai_client_from_environment(
     environ: Mapping[str, str] | None = None,
 ) -> OpenAIStructuredModelClient | None:
@@ -78,7 +97,16 @@ def openai_client_from_environment(
         "ECONOMICS_OPENAI_MODEL",
         DEFAULT_ECONOMICS_OPENAI_MODEL,
     ).strip() or DEFAULT_ECONOMICS_OPENAI_MODEL
-    sdk = OpenAI(api_key=api_key, max_retries=0)
+    base_url = _validated_base_url(
+        values.get("ECONOMICS_OPENAI_BASE_URL", "")
+    )
+    sdk_options: dict[str, object] = {
+        "api_key": api_key,
+        "max_retries": 0,
+    }
+    if base_url is not None:
+        sdk_options["base_url"] = base_url
+    sdk = OpenAI(**sdk_options)
     return OpenAIStructuredModelClient(sdk, model=model)
 
 
