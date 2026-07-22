@@ -1443,6 +1443,26 @@ def test_grading_failures_use_safe_exact_errors(tmp_path, error, status, code):
     assert "secret" not in response.text
 
 
+def test_provider_failure_does_not_expose_credentials_or_essay_text(tmp_path):
+    service = RecordingGradingService(RuntimeError("sk-secret private essay"))
+    client, _repository_value, _service, _store_value = _api_client(
+        tmp_path, service=service
+    )
+
+    response = _create_run(client)
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "error": {
+            "code": "grading_model_failed",
+            "message": "The Economics grading model failed.",
+            "details": {},
+        }
+    }
+    assert "sk-secret" not in response.text
+    assert "private essay" not in response.text
+
+
 def test_content_length_guard_rejects_oversized_requests_before_grading(tmp_path):
     client, _repository_value, service, _store_value = _api_client(tmp_path)
 
