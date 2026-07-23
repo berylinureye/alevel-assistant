@@ -9,6 +9,7 @@ const SOURCE_FINGERPRINT = 'c'.repeat(64)
 const ESSAY_SHA256 = 'd1ecd464bed7cab06e492ea37d0e8c1236577f9891d915c00ca0ee39e16a6a73'
 const WHITESPACE_ESSAY_SHA256 = 'fbf1723593a0f3a3624c28e613ff0f2db84314a04bfa4db58e2d9d793b0c0f76'
 const OTHER_ESSAY_SHA256 = '0c474eacb109083f3c6379e582e86121734d7d3ad609c4946ca90d3424775bbb'
+const PAPER4_ESSAY_SHA256 = '69f4cf922f47c412950176aac89eb984b8840fbdb206c3f0557cdc5882851047'
 
 const markingRequest = {
   paperCode: '9708/22/M/J/24',
@@ -137,6 +138,53 @@ const trustedMarkingRequest = {
     ...markingRequest.sourceSnapshot,
     verificationStatus: 'verified' as const,
   },
+}
+
+const paper4Request = {
+  ...markingRequest,
+  paperCode: '9708/42/F/M/23',
+  questionNumber: '3',
+  essayText: 'Collusion involves a formal or an informal agreement; this will depend on the market condition.',
+  sourceSnapshot: {
+    ...markingRequest.sourceSnapshot,
+    paperCanonical: '9708_m23_42',
+    questionNumber: '3',
+  },
+}
+
+function validPaper4MarkingPayload(): Record<string, unknown> {
+  const payload = validMarkingPayload()
+  payload.paperCode = paper4Request.paperCode
+  payload.paperCanonical = paper4Request.sourceSnapshot.paperCanonical
+  payload.questionNumber = paper4Request.questionNumber
+  payload.awardedMark = 17
+  payload.maxMark = 20
+  payload.overallLevel = 'Level 4'
+  payload.needsReview = true
+  payload.confidence = 'low'
+  payload.aoJudgements = [
+    {
+      ao: 'AO1+AO2', mark: 12, maxMark: 14, level: 'Level 4',
+      rationale: '分析链条完整，但图表证据仍需老师核对。',
+      studentEvidenceQuotes: ['Collusion involves a formal or an informal agreement'],
+      rubricReferences: ['genericMarkSchemeText: AO1 and AO2 out of 14 marks.'],
+    },
+    {
+      ao: 'AO3', mark: 5, maxMark: 6, level: 'Level 2',
+      rationale: '有平衡评价，但最终判断仍可更明确。',
+      studentEvidenceQuotes: ['this will depend on the market condition'],
+      rubricReferences: ['genericMarkSchemeText: AO3 out of 6 marks.'],
+    },
+  ]
+  payload.consistencyIssues = [
+    'The source extraction was unverified and requires teacher review.',
+  ]
+  payload.modelReview = { isConsistent: false, issues: [], confidence: 'medium' }
+  const provenance = payload.provenance as Record<string, unknown>
+  provenance.paperCanonical = paper4Request.sourceSnapshot.paperCanonical
+  provenance.questionNumber = paper4Request.questionNumber
+  provenance.essaySha256 = PAPER4_ESSAY_SHA256
+  return payload
 }
 
 function cleanTrustedMarkingPayload(): Record<string, unknown> {
@@ -1188,6 +1236,65 @@ describe('Economics API client', () => {
 
     expect(run.needsReview).toBe(false)
     expect(run.awardedMark).toBe(6)
+  })
+
+  it('accepts a flagged 20-mark Paper 4 result with the exact 14/6 AO allocation', async () => {
+    const payload = validPaper4MarkingPayload()
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun(paper4Request)).resolves.toMatchObject({
+      awardedMark: 17,
+      maxMark: 20,
+      needsReview: true,
+      confidence: 'low',
+    })
+  })
+
+  it.each([
+    {
+      name: 'AO maxima of 12 and 8',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].maxMark = 12
+        ;(payload.aoJudgements as Record<string, unknown>[])[1].maxMark = 8
+      },
+    },
+    {
+      name: 'AO marks that do not total the awarded mark',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[1].mark = 4
+      },
+    },
+    {
+      name: 'incomplete AO1/AO2/AO3 coverage',
+      mutate: (payload: Record<string, unknown>) => {
+        ;(payload.aoJudgements as Record<string, unknown>[])[0].ao = 'AO1'
+      },
+    },
+  ])('rejects a clean 20-mark Paper 4 response with $name', async ({ mutate }) => {
+    const payload = validPaper4MarkingPayload()
+    payload.needsReview = false
+    payload.confidence = 'high'
+    payload.modelReview = { isConsistent: true, issues: [], confidence: 'high' }
+    payload.consistencyIssues = []
+    const provenance = payload.provenance as Record<string, unknown>
+    provenance.sourceVerificationStatus = 'verified'
+    provenance.sourceConfirmation = false
+    for (const judgement of payload.aoJudgements as Record<string, unknown>[]) {
+      judgement.studentEvidenceQuotes = ['Collusion involves a formal or an informal agreement']
+    }
+    ;(payload.evidence as Record<string, unknown>).studentQuotes = [
+      'Collusion involves a formal or an informal agreement',
+    ]
+    mutate(payload)
+    fetchMock.mockResolvedValue(jsonResponse(payload, 201))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createMarkingRun({
+      ...paper4Request,
+      sourceConfirmation: false,
+      sourceSnapshot: { ...paper4Request.sourceSnapshot, verificationStatus: 'verified' },
+    })).rejects.toMatchObject({ code: 'invalid_response' })
   })
 
   it.each([

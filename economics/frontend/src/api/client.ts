@@ -491,7 +491,9 @@ function hasExpectedAoAllocation(judgements: AoJudgement[], maxMark: number): bo
     ? new Map<AoJudgement['ao'], number>([['AO1', 3], ['AO2', 3], ['AO3', 2]])
     : maxMark === 12
       ? new Map<AoJudgement['ao'], number>([['AO1+AO2', 8], ['AO3', 4]])
-      : undefined
+      : maxMark === 20
+        ? new Map<AoJudgement['ao'], number>([['AO1+AO2', 14], ['AO3', 6]])
+        : undefined
   if (!expected || judgements.length !== expected.size) return false
   const actual = new Map(judgements.map(({ ao, maxMark: maximum }) => [ao, maximum]))
   return actual.size === judgements.length &&
@@ -592,6 +594,7 @@ function normaliseMarkingRun(
   const evidenceQuotesAreGrounded = (evidence.studentQuotes as string[]).every((quote) =>
     request.essayText.includes(quote),
   )
+  const supportedMaximum = maxMark === 8 || maxMark === 12 || maxMark === 20
   const rawOutputIsConsistent =
     aoMarksAreInRange &&
     hasCompleteAoCoverage(aoJudgements) &&
@@ -616,7 +619,7 @@ function normaliseMarkingRun(
 
   if (
     awardedMark > maxMark ||
-    (maxMark !== 8 && maxMark !== 12) ||
+    !supportedMaximum ||
     !provenanceMatchesRequest ||
     !reviewStateIsConsistent
   ) {
