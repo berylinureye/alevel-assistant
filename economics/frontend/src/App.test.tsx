@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -494,5 +494,60 @@ describe('recent Economics marking run restoration', () => {
     await user.click(screen.getByRole('button', { name: '匹配题目与评分标准' }))
     expect(api.resolvePaperQuestion).toHaveBeenCalled()
     expect(screen.queryByText('missing')).not.toBeInTheDocument()
+  })
+
+  it('clears a stale stored ID when user activity invalidates its pending restoration', async () => {
+    let rejectRestoration: ((reason: unknown) => void) | undefined
+    localStorage.setItem(RECENT_RUN_STORAGE_KEY, RESTORED_RUN_ID)
+    vi.mocked(api.getMarkingRun).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectRestoration = reject
+      }),
+    )
+    render(<App />)
+    const user = userEvent.setup()
+    await vi.waitFor(() => {
+      expect(api.getMarkingRun).toHaveBeenCalledWith(RESTORED_RUN_ID)
+    })
+
+    await user.click(screen.getByRole('button', { name: '匹配题目与评分标准' }))
+    expect(await screen.findByText(source.questionText)).toBeInTheDocument()
+    await act(async () => {
+      rejectRestoration?.(
+        new api.ApiError({ code: 'not_found', message: 'missing', status: 404 }),
+      )
+      await Promise.resolve()
+    })
+
+    expect(localStorage.getItem(RECENT_RUN_STORAGE_KEY)).toBeNull()
+    expect(screen.getByText(source.questionText)).toBeInTheDocument()
+  })
+
+  it('preserves a newer stored run when an invalidated restoration later fails', async () => {
+    const newerRunId = '2a9ec14e-8c75-4d61-a33f-c5673b6d079c'
+    let rejectRestoration: ((reason: unknown) => void) | undefined
+    localStorage.setItem(RECENT_RUN_STORAGE_KEY, RESTORED_RUN_ID)
+    vi.mocked(api.getMarkingRun).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectRestoration = reject
+      }),
+    )
+    render(<App />)
+    const user = userEvent.setup()
+    await vi.waitFor(() => {
+      expect(api.getMarkingRun).toHaveBeenCalledWith(RESTORED_RUN_ID)
+    })
+
+    await user.click(screen.getByRole('button', { name: '匹配题目与评分标准' }))
+    expect(await screen.findByText(source.questionText)).toBeInTheDocument()
+    localStorage.setItem(RECENT_RUN_STORAGE_KEY, newerRunId)
+    await act(async () => {
+      rejectRestoration?.(
+        new api.ApiError({ code: 'not_found', message: 'missing', status: 404 }),
+      )
+      await Promise.resolve()
+    })
+
+    expect(localStorage.getItem(RECENT_RUN_STORAGE_KEY)).toBe(newerRunId)
   })
 })

@@ -96,7 +96,6 @@ export default function App() {
         setGradingStatus('completed')
       })
       .catch(() => {
-        if (requestId !== restorationRequest.current) return
         removeStoredRun(storedRunId)
       })
   }, [])
