@@ -8,6 +8,7 @@ interface TeacherReviewProps {
   maxMark?: number
   recommendedMark?: number
   submittedReview: TeacherReviewRecord | null
+  restored: boolean
   onSubmit: (request: TeacherReviewRequest) => Promise<void>
 }
 
@@ -15,6 +16,7 @@ export function TeacherReview({
   maxMark,
   recommendedMark,
   submittedReview,
+  restored,
   onSubmit,
 }: TeacherReviewProps) {
   const [teacherMark, setTeacherMark] = useState(
@@ -43,6 +45,25 @@ export function TeacherReview({
         <p className="mt-4 border-t border-emerald-200 pt-3 text-xs text-slate-500">
           AI 原建议分：{recommendedMark ?? '—'}{maxMark !== undefined ? ` / ${maxMark}` : ''} · 原结果保持不变
         </p>
+      </section>
+    )
+  }
+
+  if (restored) {
+    return (
+      <section className="panel-card" aria-labelledby="teacher-review-restored-title">
+        <div className="panel-heading">
+          <span className="step-number" aria-hidden="true">04</span>
+          <div>
+            <p className="eyebrow">Historical result</p>
+            <h2 id="teacher-review-restored-title" className="section-title">
+              老师最终复核
+            </h2>
+            <p className="section-copy">
+              这是恢复的历史结果。若要提交老师最终复核，请重新粘贴原 Essay 并重新批改，以完成原文身份校验。
+            </p>
+          </div>
+        </div>
       </section>
     )
   }

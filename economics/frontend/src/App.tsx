@@ -1,6 +1,12 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { ApiError, createMarkingRun, resolvePaperQuestion, submitTeacherReview } from './api/client'
+import {
+  ApiError,
+  createMarkingRun,
+  getMarkingRun,
+  resolvePaperQuestion,
+  submitTeacherReview,
+} from './api/client'
 import { EssayInput } from './components/EssayInput'
 import { MarkingResult } from './components/MarkingResult'
 import { PaperLookup, type LookupStatus } from './components/PaperLookup'
@@ -9,6 +15,24 @@ import { ProductHeader, WorkspaceIntro } from './components/WorkspaceChrome'
 import type { MarkingRun, ResolvedSource, TeacherReviewRecord, TeacherReviewRequest } from './types'
 
 type GradingStatus = 'idle' | 'grading' | 'completed' | 'error'
+
+export const RECENT_RUN_STORAGE_KEY = 'economics.recentMarkingRun.v1'
+
+const RUN_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+function removeStoredRun(expectedRunId?: string) {
+  try {
+    if (
+      expectedRunId === undefined ||
+      localStorage.getItem(RECENT_RUN_STORAGE_KEY) === expectedRunId
+    ) {
+      localStorage.removeItem(RECENT_RUN_STORAGE_KEY)
+    }
+  } catch {
+    // Storage can be unavailable; restoration remains an optional enhancement.
+  }
+}
 
 function unexpectedError(caught: unknown, fallback: string): ApiError {
   if (caught instanceof ApiError) return caught
@@ -28,12 +52,15 @@ export default function App() {
   const [gradingStatus, setGradingStatus] = useState<GradingStatus>('idle')
   const [gradingError, setGradingError] = useState<ApiError | null>(null)
   const [run, setRun] = useState<MarkingRun | null>(null)
+  const [restoredRun, setRestoredRun] = useState(false)
   const [teacherReview, setTeacherReview] = useState<TeacherReviewRecord | null>(null)
   const lookupRequest = useRef(0)
   const gradingRequest = useRef(0)
   const reviewRequest = useRef(0)
+  const restorationRequest = useRef(0)
 
   const clearBoundWork = useCallback(() => {
+    restorationRequest.current += 1
     gradingRequest.current += 1
     reviewRequest.current += 1
     setSource(null)
@@ -42,7 +69,36 @@ export default function App() {
     setGradingStatus('idle')
     setGradingError(null)
     setRun(null)
+    setRestoredRun(false)
     setTeacherReview(null)
+  }, [])
+
+  useEffect(() => {
+    let storedRunId: string | null
+    try {
+      storedRunId = localStorage.getItem(RECENT_RUN_STORAGE_KEY)
+    } catch {
+      return
+    }
+    if (!storedRunId) return
+    if (!RUN_ID_PATTERN.test(storedRunId)) {
+      removeStoredRun(storedRunId)
+      return
+    }
+
+    const requestId = ++restorationRequest.current
+    void getMarkingRun(storedRunId)
+      .then((restored) => {
+        if (requestId !== restorationRequest.current) return
+        setRun(restored)
+        setTeacherReview(restored.teacherReviews.at(-1) ?? null)
+        setRestoredRun(true)
+        setGradingStatus('completed')
+      })
+      .catch(() => {
+        if (requestId !== restorationRequest.current) return
+        removeStoredRun(storedRunId)
+      })
   }, [])
 
   const invalidateLookup = useCallback(() => {
@@ -71,12 +127,14 @@ export default function App() {
   }, [clearBoundWork])
 
   const handleEssayTextChange = useCallback((value: string) => {
+    restorationRequest.current += 1
     gradingRequest.current += 1
     reviewRequest.current += 1
     setEssayText(value)
     setGradingStatus('idle')
     setGradingError(null)
     setRun(null)
+    setRestoredRun(false)
     setTeacherReview(null)
   }, [])
 
@@ -89,6 +147,7 @@ export default function App() {
     setGradingStatus('grading')
     setGradingError(null)
     setRun(null)
+    setRestoredRun(false)
     setTeacherReview(null)
     try {
       const nextRun = await createMarkingRun({
@@ -112,7 +171,17 @@ export default function App() {
         ocrStatus: 'not_applicable',
       })
       if (requestId !== gradingRequest.current) return
+      if (RUN_ID_PATTERN.test(nextRun.runId)) {
+        try {
+          localStorage.setItem(RECENT_RUN_STORAGE_KEY, nextRun.runId)
+        } catch {
+          // A completed result remains usable when storage is unavailable.
+        }
+      } else {
+        removeStoredRun()
+      }
       setRun(nextRun)
+      setRestoredRun(false)
       setGradingStatus('completed')
     } catch (caught) {
       if (requestId !== gradingRequest.current) return
@@ -158,12 +227,18 @@ export default function App() {
 
         {run ? (
           <div className="mt-6 space-y-6 view-enter">
+            {restoredRun ? (
+              <p className="status-pill status-pill-neutral w-fit" role="status">
+                已恢复最近一次批改结果
+              </p>
+            ) : null}
             <MarkingResult run={run} />
             <TeacherReview
               key={run.runId}
               maxMark={run.maxMark}
               recommendedMark={run.awardedMark}
               submittedReview={teacherReview}
+              restored={restoredRun}
               onSubmit={handleTeacherReview}
             />
           </div>

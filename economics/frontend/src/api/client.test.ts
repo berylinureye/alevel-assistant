@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createMarkingRun, resolvePaperQuestion, submitTeacherReview } from './client'
+import {
+  createMarkingRun,
+  getMarkingRun,
+  resolvePaperQuestion,
+  submitTeacherReview,
+} from './client'
 
 const fetchMock = vi.fn<typeof fetch>()
 const QP_SHA256 = 'a'.repeat(64)
@@ -10,6 +15,7 @@ const ESSAY_SHA256 = 'd1ecd464bed7cab06e492ea37d0e8c1236577f9891d915c00ca0ee39e1
 const WHITESPACE_ESSAY_SHA256 = 'fbf1723593a0f3a3624c28e613ff0f2db84314a04bfa4db58e2d9d793b0c0f76'
 const OTHER_ESSAY_SHA256 = '0c474eacb109083f3c6379e582e86121734d7d3ad609c4946ca90d3424775bbb'
 const PAPER4_ESSAY_SHA256 = '69f4cf922f47c412950176aac89eb984b8840fbdb206c3f0557cdc5882851047'
+const RUN_ID = '9f3e7af7-03e9-4f38-a2f6-23a684bad61a'
 
 const markingRequest = {
   paperCode: '9708/22/M/J/24',
@@ -1249,6 +1255,58 @@ describe('Economics API client', () => {
       needsReview: true,
       confidence: 'low',
     })
+  })
+
+  it('retrieves and strictly normalises a 20-mark marking run', async () => {
+    const payload = validPaper4MarkingPayload()
+    payload.runId = RUN_ID
+    fetchMock.mockResolvedValue(jsonResponse(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const restored = await getMarkingRun(RUN_ID)
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/v1/economics/marking-runs/${RUN_ID}`,
+      { headers: { Accept: 'application/json' } },
+    )
+    expect(restored).toMatchObject({
+      runId: RUN_ID,
+      awardedMark: 17,
+      maxMark: 20,
+      needsReview: true,
+    })
+  })
+
+  it('rejects a retrieved marking run whose returned ID does not match the request', async () => {
+    const payload = validPaper4MarkingPayload()
+    payload.runId = '2a9ec14e-8c75-4d61-a33f-c5673b6d079c'
+    fetchMock.mockResolvedValue(jsonResponse(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(getMarkingRun(RUN_ID)).rejects.toMatchObject({
+      code: 'invalid_response',
+    })
+  })
+
+  it('rejects malformed AO allocation in a retrieved marking run even when review is required', async () => {
+    const payload = validPaper4MarkingPayload()
+    payload.runId = RUN_ID
+    ;(payload.aoJudgements as Record<string, unknown>[])[0].maxMark = 13
+    fetchMock.mockResolvedValue(jsonResponse(payload))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(getMarkingRun(RUN_ID)).rejects.toMatchObject({
+      code: 'invalid_response',
+    })
+  })
+
+  it('rejects a malformed retrieval UUID before making a request', async () => {
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(getMarkingRun('../run-secret')).rejects.toMatchObject({
+      code: 'invalid_response',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it.each([

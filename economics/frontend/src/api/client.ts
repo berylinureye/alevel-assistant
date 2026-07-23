@@ -511,17 +511,27 @@ function hasCompleteAoCoverage(judgements: AoJudgement[]): boolean {
     components.includes('AO3')
 }
 
+interface MarkingRunNormalisationContext {
+  request?: MarkingRunRequest
+  expectedEssaySha256?: string
+  expectedRunId?: string
+}
+
 function normaliseMarkingRun(
   payload: JsonRecord,
-  request: MarkingRunRequest,
-  expectedEssaySha256: string,
+  context: MarkingRunNormalisationContext,
 ): MarkingRun {
-  const identity = normaliseRequestIdentity(request.paperCode, request.questionNumber)
+  const { request, expectedEssaySha256, expectedRunId } = context
   const runId = firstString(payload.runId)
   const createdAt = firstString(payload.createdAt)
   const paperCode = firstString(payload.paperCode)
   const paperCanonical = firstString(payload.paperCanonical)
   const questionNumber = firstString(payload.questionNumber)
+  const identity = request
+    ? normaliseRequestIdentity(request.paperCode, request.questionNumber)
+    : paperCode && questionNumber
+      ? normaliseRequestIdentity(paperCode, questionNumber)
+      : undefined
   const awardedMark = nonNegativeInteger(payload.awardedMark)
   const maxMark = positiveInteger(payload.maxMark)
   const overallLevel = nonEmptyString(payload.overallLevel)
@@ -537,6 +547,19 @@ function normaliseMarkingRun(
   const provenance = recordAt(payload, 'provenance')
   const provenancePaperCanonical = nonEmptyString(provenance?.paperCanonical)
   const provenanceQuestionNumber = nonEmptyString(provenance?.questionNumber)
+  const provenanceQpSha256 = sha256Digest(provenance?.qpSha256)
+  const provenanceMsSha256 = sha256Digest(provenance?.msSha256)
+  const provenanceEssaySha256 = sha256Digest(provenance?.essaySha256)
+  const provenanceParserVersion = nonEmptyString(provenance?.parserVersion)
+  const provenanceSourceVerificationStatus = verificationStatus(
+    provenance?.sourceVerificationStatus,
+  )
+  const provenanceSourceConfidence = sourceConfidence(provenance?.sourceConfidence)
+  const provenanceSourceConfirmation = firstBoolean(provenance?.sourceConfirmation)
+  const provenanceStrategyVersion = nonEmptyString(provenance?.strategyVersion)
+  const provenanceOcrStatus = provenance?.ocrStatus
+  const provenancePromptVersion = nonEmptyString(provenance?.promptVersion)
+  const provenanceModelVersion = nonEmptyString(provenance?.modelVersion)
   const teacherReviews = payload.teacherReviews
 
   if (
@@ -561,6 +584,18 @@ function normaliseMarkingRun(
     !provenance ||
     !provenancePaperCanonical ||
     !provenanceQuestionNumber ||
+    !provenanceQpSha256 ||
+    !provenanceMsSha256 ||
+    !provenanceEssaySha256 ||
+    !provenanceParserVersion ||
+    provenanceSourceVerificationStatus === undefined ||
+    provenanceSourceVerificationStatus === 'rejected' ||
+    provenanceSourceConfidence === undefined ||
+    provenanceSourceConfirmation === undefined ||
+    !provenanceStrategyVersion ||
+    provenanceOcrStatus !== 'not_applicable' ||
+    !provenancePromptVersion ||
+    !provenanceModelVersion ||
     !Array.isArray(teacherReviews)
   ) {
     throw new ApiError({
@@ -570,32 +605,30 @@ function normaliseMarkingRun(
     })
   }
 
-  const provenanceMatchesRequest =
-    provenance.qpSha256 === request.sourceSnapshot.qpSha256 &&
-    provenance.msSha256 === request.sourceSnapshot.msSha256 &&
-    provenance.parserVersion === request.sourceSnapshot.parserVersion &&
-    provenance.sourceVerificationStatus === request.sourceSnapshot.verificationStatus &&
-    provenance.sourceConfidence === request.sourceSnapshot.confidence &&
-    provenance.sourceConfirmation === request.sourceConfirmation &&
-    provenance.strategyVersion === request.strategyVersion &&
-    provenance.ocrStatus === request.ocrStatus &&
-    sha256Digest(provenance.qpSha256) !== undefined &&
-    sha256Digest(provenance.msSha256) !== undefined &&
-    provenance.essaySha256 === expectedEssaySha256 &&
-    nonEmptyString(provenance.promptVersion) !== undefined &&
-    nonEmptyString(provenance.modelVersion) !== undefined
+  const provenanceMatchesCreateRequest = !request || (
+    expectedEssaySha256 !== undefined &&
+    provenanceQpSha256 === request.sourceSnapshot.qpSha256 &&
+    provenanceMsSha256 === request.sourceSnapshot.msSha256 &&
+    provenanceParserVersion === request.sourceSnapshot.parserVersion &&
+    provenanceSourceVerificationStatus === request.sourceSnapshot.verificationStatus &&
+    provenanceSourceConfidence === request.sourceSnapshot.confidence &&
+    provenanceSourceConfirmation === request.sourceConfirmation &&
+    provenanceStrategyVersion === request.strategyVersion &&
+    provenanceOcrStatus === request.ocrStatus &&
+    provenanceEssaySha256 === expectedEssaySha256
+  )
 
   const awardedSum = aoJudgements.reduce((total, judgement) => total + judgement.mark, 0)
   const maximumSum = aoJudgements.reduce((total, judgement) => total + judgement.maxMark, 0)
   const aoMarksAreInRange = aoJudgements.every(({ mark, maxMark: maximum }) => mark <= maximum)
-  const aoQuotesAreGrounded = aoJudgements.every(({ studentEvidenceQuotes }) =>
+  const aoQuotesAreGrounded = !request || aoJudgements.every(({ studentEvidenceQuotes }) =>
     studentEvidenceQuotes.every((quote) => request.essayText.includes(quote)),
   )
-  const evidenceQuotesAreGrounded = (evidence.studentQuotes as string[]).every((quote) =>
-    request.essayText.includes(quote),
+  const evidenceQuotesAreGrounded = !request || (evidence.studentQuotes as string[]).every(
+    (quote) => request.essayText.includes(quote),
   )
   const supportedMaximum = maxMark === 8 || maxMark === 12 || maxMark === 20
-  const rawOutputIsConsistent =
+  const aoOutputIsConsistent =
     aoMarksAreInRange &&
     hasCompleteAoCoverage(aoJudgements) &&
     hasExpectedAoAllocation(aoJudgements, maxMark) &&
@@ -604,9 +637,11 @@ function normaliseMarkingRun(
     aoQuotesAreGrounded &&
     evidenceQuotesAreGrounded
   const modelIssuesIncluded = modelReview.issues.every((issue) => consistencyIssues.includes(issue))
-  const sourceRequiresReview =
-    request.sourceSnapshot.verificationStatus !== 'verified' ||
-    request.sourceSnapshot.confidence < 0.8
+  const sourceRequiresReview = request
+    ? request.sourceSnapshot.verificationStatus !== 'verified' ||
+      request.sourceSnapshot.confidence < 0.8
+    : provenanceSourceVerificationStatus !== 'verified' ||
+      provenanceSourceConfidence < 0.8
   const reviewStateIsConsistent = needsReview
     ? confidence === 'low' && consistencyIssues.length > 0 && modelIssuesIncluded
     : !sourceRequiresReview &&
@@ -615,13 +650,23 @@ function normaliseMarkingRun(
       modelReview.issues.length === 0 &&
       modelReview.confidence !== 'low' &&
       confidence === modelReview.confidence &&
-      rawOutputIsConsistent
+      aoOutputIsConsistent
+  const identityMatches =
+    paperCode === identity.paperCode &&
+    paperCanonical === identity.paperCanonical &&
+    canonicalQuestionIdentity(questionNumber) === identity.questionNumber &&
+    provenancePaperCanonical === identity.paperCanonical &&
+    canonicalQuestionIdentity(provenanceQuestionNumber) === identity.questionNumber
+  const runIdMatches = expectedRunId === undefined || runId === expectedRunId
+  const retrievalAoIsStrict = request !== undefined || aoOutputIsConsistent
 
   if (
     awardedMark > maxMark ||
     !supportedMaximum ||
-    !provenanceMatchesRequest ||
-    !reviewStateIsConsistent
+    !provenanceMatchesCreateRequest ||
+    !reviewStateIsConsistent ||
+    !runIdMatches ||
+    !retrievalAoIsStrict
   ) {
     throw new ApiError({
       code: 'invalid_response',
@@ -630,13 +675,7 @@ function normaliseMarkingRun(
     })
   }
 
-  if (
-    paperCode !== identity.paperCode ||
-    paperCanonical !== identity.paperCanonical ||
-    canonicalQuestionIdentity(questionNumber) !== identity.questionNumber ||
-    provenancePaperCanonical !== identity.paperCanonical ||
-    canonicalQuestionIdentity(provenanceQuestionNumber) !== identity.questionNumber
-  ) {
+  if (!identityMatches) {
     throw new ApiError({
       code: 'invalid_response',
       message: '批改响应与原请求的试卷代码或完整题号不一致。',
@@ -726,7 +765,25 @@ export async function createMarkingRun(request: MarkingRunRequest): Promise<Mark
     },
     body: JSON.stringify(request),
   })
-  return normaliseMarkingRun(payload, request, expectedEssaySha256)
+  return normaliseMarkingRun(payload, { request, expectedEssaySha256 })
+}
+
+const RUN_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+export async function getMarkingRun(runId: string): Promise<MarkingRun> {
+  if (!RUN_ID_PATTERN.test(runId)) {
+    throw new ApiError({
+      code: 'invalid_response',
+      message: '最近一次批改记录编号无效。',
+      status: 0,
+    })
+  }
+  const payload = await requestJson(
+    `/api/v1/economics/marking-runs/${encodeURIComponent(runId)}`,
+    { headers: { Accept: 'application/json' } },
+  )
+  return normaliseMarkingRun(payload, { expectedRunId: runId })
 }
 
 function normaliseTeacherReview(payload: JsonRecord, runId: string): TeacherReviewRecord {

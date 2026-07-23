@@ -12,9 +12,13 @@ vi.mock('./api/client', async () => {
     ...actual,
     resolvePaperQuestion: vi.fn(),
     createMarkingRun: vi.fn(),
+    getMarkingRun: vi.fn(),
     submitTeacherReview: vi.fn(),
   }
 })
+
+const RECENT_RUN_STORAGE_KEY = 'economics.recentMarkingRun.v1'
+const RESTORED_RUN_ID = '9f3e7af7-03e9-4f38-a2f6-23a684bad61a'
 
 const source: ResolvedSource = {
   paperCode: '9708/22/M/J/24',
@@ -103,6 +107,8 @@ async function resolveSource() {
 
 describe('Economics teacher workspace', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
     vi.mocked(api.resolvePaperQuestion).mockResolvedValue(source)
     vi.mocked(api.createMarkingRun).mockResolvedValue(run)
     render(<App />)
@@ -396,5 +402,97 @@ describe('Economics teacher workspace', () => {
 
     expect(await screen.findByText('老师复核提交失败，请重试。')).toBeInTheDocument()
     expect(screen.queryByText(/teacher-review-key/)).not.toBeInTheDocument()
+  })
+})
+
+describe('recent Economics marking run restoration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    vi.mocked(api.resolvePaperQuestion).mockResolvedValue(source)
+    vi.mocked(api.createMarkingRun).mockResolvedValue(run)
+  })
+
+  it('restores the valid stored run ID and labels the historical result', async () => {
+    const restoredRun: MarkingRun = {
+      ...run,
+      runId: RESTORED_RUN_ID,
+      awardedMark: 17,
+      maxMark: 20,
+      aoJudgements: [
+        { ...run.aoJudgements[0], mark: 12, maxMark: 14 },
+        { ...run.aoJudgements[1], mark: 5, maxMark: 6 },
+      ],
+    }
+    localStorage.setItem(RECENT_RUN_STORAGE_KEY, RESTORED_RUN_ID)
+    vi.mocked(api.getMarkingRun).mockResolvedValue(restoredRun)
+
+    render(<App />)
+
+    expect(api.getMarkingRun).toHaveBeenCalledWith(RESTORED_RUN_ID)
+    expect(await screen.findByText('17 / 20')).toBeInTheDocument()
+    expect(screen.getByText('已恢复最近一次批改结果')).toBeInTheDocument()
+  })
+
+  it('stores only the UUID of a newly completed grading run', async () => {
+    const freshRun = { ...run, runId: RESTORED_RUN_ID }
+    vi.mocked(api.createMarkingRun).mockResolvedValue(freshRun)
+    render(<App />)
+    const user = await resolveSource()
+    await user.click(screen.getByRole('checkbox', { name: /我已核对当前题目与评分标准/ }))
+    await user.type(
+      screen.getByLabelText('学生 Essay 原文'),
+      'Indirect taxes may internalise negative external costs. A developed conclusion follows.',
+    )
+
+    await user.click(screen.getByRole('button', { name: '开始证据优先批改' }))
+    await screen.findByRole('region', { name: '批改结果' })
+
+    expect(localStorage.getItem(RECENT_RUN_STORAGE_KEY)).toBe(RESTORED_RUN_ID)
+    expect(Object.keys(localStorage)).toEqual([RECENT_RUN_STORAGE_KEY])
+    expect(screen.queryByText('已恢复最近一次批改结果')).not.toBeInTheDocument()
+  })
+
+  it('does not persist a non-UUID returned by a newly completed grading run', async () => {
+    vi.mocked(api.createMarkingRun).mockResolvedValue({ ...run, runId: 'not-a-uuid' })
+    render(<App />)
+    const user = await resolveSource()
+    await user.click(screen.getByRole('checkbox', { name: /我已核对当前题目与评分标准/ }))
+    await user.type(
+      screen.getByLabelText('学生 Essay 原文'),
+      'Indirect taxes may internalise negative external costs. A developed conclusion follows.',
+    )
+
+    await user.click(screen.getByRole('button', { name: '开始证据优先批改' }))
+    await screen.findByRole('region', { name: '批改结果' })
+
+    expect(localStorage.getItem(RECENT_RUN_STORAGE_KEY)).toBeNull()
+  })
+
+  it('silently removes a malformed stored ID without blocking source matching', async () => {
+    localStorage.setItem(RECENT_RUN_STORAGE_KEY, '../run-secret')
+    render(<App />)
+    const user = userEvent.setup()
+
+    expect(localStorage.getItem(RECENT_RUN_STORAGE_KEY)).toBeNull()
+    expect(api.getMarkingRun).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '匹配题目与评分标准' }))
+    expect(api.resolvePaperQuestion).toHaveBeenCalled()
+  })
+
+  it('silently removes a missing stored run without blocking source matching', async () => {
+    localStorage.setItem(RECENT_RUN_STORAGE_KEY, RESTORED_RUN_ID)
+    vi.mocked(api.getMarkingRun).mockRejectedValue(
+      new api.ApiError({ code: 'not_found', message: 'missing', status: 404 }),
+    )
+    render(<App />)
+
+    await vi.waitFor(() => {
+      expect(localStorage.getItem(RECENT_RUN_STORAGE_KEY)).toBeNull()
+    })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '匹配题目与评分标准' }))
+    expect(api.resolvePaperQuestion).toHaveBeenCalled()
+    expect(screen.queryByText('missing')).not.toBeInTheDocument()
   })
 })
