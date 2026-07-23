@@ -37,6 +37,16 @@ than a final teacher mark. A low-confidence result still displays its score.
 No new model call is introduced for the short explanation. The interface uses
 the existing overall level, AO rationales, strengths, and limiting factors.
 
+## Paper 4 result compatibility
+
+The current frontend validator accepts only 8- and 12-mark allocations and
+therefore rejects a valid 20-mark Paper 4 response after the backend has saved
+it. The validator must accept the Cambridge Paper 4 allocation of AO1+AO2 out
+of 14 and AO3 out of 6, require the two component marks to total 20, and retain
+all existing identity, provenance, quote-grounding, and review-state checks.
+This is the direct fix for the missing `17 / 20` result observed for
+`9708/42/F/M/23`, question `3`.
+
 ## Recent-result restoration
 
 After a successful marking response, the frontend stores only the returned
@@ -91,6 +101,8 @@ references.
 Frontend tests will verify:
 
 - the score appears before long review reasons;
+- valid 20-mark Paper 4 allocations are accepted and displayed;
+- malformed 20-mark allocations remain rejected;
 - low-confidence, review-required runs still show the score;
 - review reasons are collapsed by default and can be expanded;
 - only a valid run ID is persisted;
