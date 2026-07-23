@@ -269,7 +269,7 @@ def test_calls_evidence_then_rubric_then_review_with_stage_specific_models():
 
 
 def test_hardened_prompt_version_is_recorded():
-    assert PROMPT_VERSION == "economics-evidence-first-v2"
+    assert PROMPT_VERSION == "economics-evidence-first-v3"
 
 
 def test_evidence_response_schema_contains_no_scoring_or_level_fields():
