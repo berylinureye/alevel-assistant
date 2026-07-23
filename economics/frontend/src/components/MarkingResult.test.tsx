@@ -46,5 +46,6 @@ describe('MarkingResult', () => {
     expect(reviewSummary.closest('details')).not.toHaveAttribute('open')
     expect(within(result).getByText(/需要老师复核/)).toBeInTheDocument()
     expect(within(score.closest('section')!).getByText(reviewRequiredRun.strengths[0])).toBeInTheDocument()
+    expect(within(result).getByText('先看建议分，再核对学生原文与评分标准。')).toBeInTheDocument()
   })
 })

@@ -134,7 +134,7 @@ export function MarkingResult({ run }: MarkingResultProps) {
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
             <div>
               <h2 id="ao-evidence-heading" className="text-lg font-semibold text-slate-950">AO 证据与判断</h2>
-              <p className="mt-1 text-xs leading-5 text-slate-500">先核对学生原文与评分标准，再看总分。</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">先看建议分，再核对学生原文与评分标准。</p>
             </div>
             <span className="text-xs text-slate-400">Run {run.runId}</span>
           </div>
