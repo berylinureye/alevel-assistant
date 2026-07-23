@@ -181,7 +181,7 @@ describe('Economics teacher workspace', () => {
     expect(screen.getByText('先输入完整试卷代码与题号')).toBeInTheDocument()
   })
 
-  it('renders AO evidence before the recommended total and exposes review-required status', async () => {
+  it('renders the recommended total before AO evidence and exposes review-required status', async () => {
     const user = await resolveSource()
     await user.click(screen.getByRole('checkbox', { name: /我已核对当前题目与评分标准/ }))
     await user.type(
@@ -200,7 +200,7 @@ describe('Economics teacher workspace', () => {
     const evidenceHeading = within(result).getByRole('heading', { name: 'AO 证据与判断' })
     const scoreHeading = within(result).getByRole('heading', { name: 'AI 建议分' })
     expect(
-      evidenceHeading.compareDocumentPosition(scoreHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
+      scoreHeading.compareDocumentPosition(evidenceHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
     expect(within(result).getByText('9 / 12')).toBeInTheDocument()
   })

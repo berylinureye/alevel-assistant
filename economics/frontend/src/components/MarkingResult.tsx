@@ -110,6 +110,26 @@ export function MarkingResult({ run }: MarkingResultProps) {
       </div>
 
       <div className="space-y-7 p-4 sm:p-6">
+        <section className="score-panel" aria-labelledby="recommended-score-heading">
+          <div>
+            <p className="eyebrow text-indigo-700">Model recommendation</p>
+            <h2 id="recommended-score-heading" className="mt-1 text-lg font-semibold text-slate-950">AI 建议分</h2>
+            <p className="mt-2 text-xs leading-5 text-slate-500">不是最终成绩；老师复核记录为权威结论。</p>
+          </div>
+          <div className="sm:text-right">
+            <p className="text-3xl font-semibold tracking-tight tabular-nums text-slate-950">
+              {run.awardedMark} / {run.maxMark}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2 sm:justify-end">
+              <span className="status-pill status-pill-neutral">{run.overallLevel}</span>
+              <span className="status-pill status-pill-neutral">判分置信度：{confidenceLabels[run.confidence]}</span>
+            </div>
+          </div>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-700 sm:col-span-2">
+            {run.strengths[0] ?? run.limitingFactors[0] ?? '请结合下方 AO 证据进行老师复核。'}
+          </p>
+        </section>
+
         <section aria-labelledby="ao-evidence-heading">
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
             <div>
@@ -132,50 +152,24 @@ export function MarkingResult({ run }: MarkingResultProps) {
         </section>
 
         {run.needsReview ? (
-          <section
-            className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 sm:p-5"
-            aria-labelledby="teacher-review-reasons-heading"
-          >
-            <p className="eyebrow text-amber-800">Consistency review</p>
-            <h2
-              id="teacher-review-reasons-heading"
-              className="mt-1 text-lg font-semibold text-amber-950"
-            >
-              老师复核原因
-            </h2>
-            {reasons.length ? (
-              <ul className="mt-3 space-y-2 text-sm leading-6 text-amber-950">
-                {reasons.map((reason) => (
-                  <li key={reason} className="flex gap-2">
-                    <span className="text-amber-600" aria-hidden="true">•</span>
-                    <span>{reason}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="mt-3 text-sm leading-6 text-amber-900">
-                后端未返回具体复核原因，请老师检查题源、证据与分数一致性。
-              </p>
-            )}
-          </section>
-        ) : null}
-
-        <section className="score-panel" aria-labelledby="recommended-score-heading">
-          <div>
-            <p className="eyebrow text-indigo-700">Model recommendation</p>
-            <h2 id="recommended-score-heading" className="mt-1 text-lg font-semibold text-slate-950">AI 建议分</h2>
-            <p className="mt-2 text-xs leading-5 text-slate-500">不是最终成绩；老师复核记录为权威结论。</p>
-          </div>
-          <div className="sm:text-right">
-            <p className="text-3xl font-semibold tracking-tight tabular-nums text-slate-950">
-              {run.awardedMark} / {run.maxMark}
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2 sm:justify-end">
-              <span className="status-pill status-pill-neutral">{run.overallLevel}</span>
-              <span className="status-pill status-pill-neutral">判分置信度：{confidenceLabels[run.confidence]}</span>
+          <details className="source-details">
+            <summary>查看老师复核原因（{reasons.length}）</summary>
+            <div className="mt-3 border-t border-amber-200 pt-3">
+              <h2 id="teacher-review-reasons-heading" className="sr-only">老师复核原因</h2>
+              {reasons.length ? (
+                <ul className="space-y-2 text-sm leading-6 text-amber-950">
+                  {reasons.map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm leading-6 text-amber-900">
+                  后端未返回具体复核原因，请老师检查题源、证据与分数一致性。
+                </p>
+              )}
             </div>
-          </div>
-        </section>
+          </details>
+        ) : null}
 
         <div className="grid gap-3 lg:grid-cols-3">
           <FeedbackColumn title="做得好的地方" items={run.strengths} />
